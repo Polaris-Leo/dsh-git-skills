@@ -4,6 +4,7 @@ import { readFileSync, renameSync, watchFile, unwatchFile } from 'node:fs'
 import { mkdir, rm, readFile, writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { check, Notice, parseSkill, scanGit, sourceOf } from './git.js'
+import { detectProxy } from './proxy.js'
 
 const stale = '列表已改变，请刷新后重试。'
 const expired = '扫描已过期，请重新扫描。'
@@ -21,12 +22,14 @@ function classify(item, source, installed, external) {
 export class Manager {
   pending = new Map()
   registryVersion = 0
+  detectProxy = detectProxy
   warn = (message) => console.warn(message)
 
   constructor(dir, external = async () => new Set()) {
     this.dir = dir
     this.external = external
     this.file = join(dir, 'state.json')
+    this.proxyFile = join(dir, 'proxy.json')
     this.state = this.load()
     this.provider = {
       name: provider,
@@ -141,7 +144,38 @@ export class Manager {
     check(scan && Date.now() < scan.until, expired)
     return scan
   }
+  async proxyEnabled() {
+    try {
+      const { enabled } = JSON.parse(await readFile(this.proxyFile, 'utf8'))
+      check(typeof enabled === 'boolean', '代理开关配置无效，请重新保存。')
+      return enabled
+    } catch (error) {
+      if (error.code === 'ENOENT') return true
+      throw new Notice('无法读取代理开关配置，请检查文件和权限。')
+    }
+  }
+
+  async proxyStatus(signal) {
+    const { server, source, warning } = await this.detectProxy({ signal })
+    return { enabled: await this.proxyEnabled(), server, source, warning }
+  }
+
+  async setProxy(enabled, signal) {
+    check(typeof enabled === 'boolean', '代理开关值无效。')
+    await mkdir(this.dir, { recursive: true, mode: 0o700 })
+    const temp = this.proxyFile + '.' + randomUUID()
+    try {
+      await writeFile(temp, JSON.stringify({ enabled }), { flag: 'wx', mode: 0o600 })
+      signal?.throwIfAborted()
+      renameSync(temp, this.proxyFile)
+    } finally {
+      await rm(temp, { force: true })
+    }
+    return this.proxyStatus(signal)
+  }
+
   async run(action, input = {}, signal) {
+    if (action === 'proxyStatus') return this.proxyStatus(signal)
     if (action === 'list') {
       this.refresh()
       return this.state
@@ -177,11 +211,17 @@ export class Manager {
     check(!this.busy, '另一个操作正在进行，请稍后重试。')
     this.busy = true
     try {
+      if (action === 'setProxy') return await this.setProxy(input.enabled, signal)
       this.refresh()
       if (action === 'scan') {
         check(this.pending.size < 4, '已有四份扫描结果，请关闭不需要的预览或等待过期。')
         const source = sourceOf(input)
-        const scan = await scanGit(source, signal)
+        let proxy
+        if (source.url.startsWith('https://')) {
+          proxy = (await this.proxyEnabled()) ? await this.detectProxy({ signal }) : null
+          check(!proxy?.warning, proxy?.warning)
+        }
+        const scan = await scanGit(source, signal, undefined, proxy)
         const external = await this.external()
         signal?.throwIfAborted()
         const token = randomUUID()
@@ -310,7 +350,7 @@ export function endpoint(manager, writable, lifetime) {
   return async (action, input, signal, peer) => {
     try {
       check(peer?.principal?.kind === 'owner', '仅 DSH 所有者可以管理技能。')
-      check(['list', 'preview'].includes(action) || writable(), '当前设置只读。')
+      check(['list', 'preview', 'proxyStatus'].includes(action) || writable(), '当前设置只读。')
       const stop = AbortSignal.any([signal, lifetime])
       stop.throwIfAborted()
       return { ok: true, value: await manager.run(action, input, stop) }

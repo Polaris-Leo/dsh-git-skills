@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
+import { applyProxy } from './proxy.js'
 
 export class Notice extends Error {}
 export function check(ok, message) {
@@ -64,7 +65,7 @@ function packBytes(cwd) {
   return bytes
 }
 
-function git(cwd, signal, args, input, budget) {
+function git(cwd, signal, args, input, budget, route) {
   return new Promise((resolve, reject) => {
     const env = {
       ...process.env,
@@ -74,6 +75,7 @@ function git(cwd, signal, args, input, budget) {
       GIT_ASKPASS: '',
       SSH_ASKPASS_REQUIRE: 'never',
     }
+    if (route) applyProxy(env, route.proxy, route.url)
     for (const key of [
       'GIT_DIR',
       'GIT_WORK_TREE',
@@ -128,7 +130,9 @@ function git(cwd, signal, args, input, budget) {
               ? '找不到 Git，请先安装 Git。'
               : error.killed || signal?.aborted
                 ? '扫描已取消或超时。'
-                : 'Git 读取失败，请核对仓库、分支、网络及本机 Git 凭据。',
+                : route?.proxy?.url
+                  ? 'Git 读取失败，请检查系统代理、仓库地址、分支和 Git 凭据。'
+                  : 'Git 读取失败，请核对仓库、分支、网络及本机 Git 凭据。',
           ),
         )
       },
@@ -209,7 +213,7 @@ async function blobs(run, files) {
   return result
 }
 
-export async function scanGit(source, signal, budget = 128 * MB) {
+export async function scanGit(source, signal, budget = 128 * MB, proxy) {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-git-skills-'))
   const run = (args, input) => git(cwd, signal, args, input)
   try {
@@ -234,6 +238,7 @@ export async function scanGit(source, signal, budget = 128 * MB) {
       ],
       undefined,
       budget,
+      source.url.startsWith('https://') && proxy !== undefined ? { proxy, url: source.url } : undefined,
     )
     const rev = async (spec) => (await run(['rev-parse', '--verify', spec])).toString().trim()
     const commit = await rev('FETCH_HEAD^{commit}')

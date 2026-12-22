@@ -43,6 +43,10 @@
 .gs-panel .gs-card:empty {
   display: none;
 }
+.gs-panel .gs-proxy {
+  padding: 12px 18px;
+  background: color-mix(in srgb, var(--accent) 3%, transparent);
+}
 .gs-panel .gs-form {
   display: grid;
   gap: 16px;
@@ -118,6 +122,7 @@
   }
   .gs-panel .gs-form,
   .gs-panel .gs-row,
+  .gs-panel .gs-proxy,
   .gs-panel .gs-repo {
     padding: 12px;
   }
