@@ -1,0 +1,417 @@
+import * as React from 'react'
+import { useState, useEffect } from 'react'
+import { Button, Input, Switch, Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
+
+export const inject = ['slots', 'connection']
+export function apply(ctx) {
+  // First let the native skill source clear its per-session cache. Menus that
+  // were already open need a new query, including those in other windows.
+  ctx.inject(['sessions', 'inputTriggers', 'remote'], (scope) => {
+    let disposed = false
+    scope.effect(() => () => {
+      disposed = true
+    })
+    scope.remote.$on('plugin-manager/changed', (change) => {
+      if (!change?.gitSkillsChanged) return
+      queueMicrotask(() => {
+        if (disposed) return
+        const sessions = scope.get('sessions')
+        const triggers = scope.get('inputTriggers')
+        if (!sessions || !triggers) return
+        for (const id of sessions.list.getSnapshot().ids) {
+          const live = sessions.scope(id)
+          if (live) triggers.sessionOf(live).refreshOpenMenu?.()
+        }
+      })
+    })
+  })
+  const register = (name, options) =>
+    ctx.effect(() =>
+      ctx.slots.inject(name, () =>
+        ctx.slots.register(
+          {
+            name,
+            ...options,
+            inject: () => ({ connection: ctx.connection }),
+          },
+          Panel,
+        ),
+      ),
+    )
+  register('plugins.tab', { id: 'git-skills', label: () => 'Git 技能', order: 60 })
+  register('plugins.bundle.config', { key: '@nakiripolaris/dsh-git-skills' })
+}
+
+const empty = { url: '', ref: '', subdir: '' }
+const labels = { new: '可安装', same: '已安装', conflict: '名称冲突', update: '可更新' }
+const available = (i) => ['new', 'update'].includes(i.status)
+const repoName = (url) =>
+  url
+    .replace(/\/$/, '')
+    .split(/[/:\\]/)
+    .pop()
+    .replace(/\.git$/, '')
+const search = (i, q) =>
+  [i.name, i.description, i.path, i.source?.url].join(' ').toLowerCase().includes(q.trim().toLowerCase())
+
+function Branch() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="18"
+      height="18"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+    >
+      <circle cx="6" cy="5" r="2.5" />
+      <circle cx="18" cy="6" r="2.5" />
+      <circle cx="6" cy="19" r="2.5" />
+      <path d="M6 8v8m12-7.5c0 7-12 2-12 8" />
+    </svg>
+  )
+}
+
+function Panel({ connection }) {
+  const [state, setState] = useState()
+  const [form, setForm] = useState(null)
+  const [scan, setScan] = useState()
+  const [chosen, choose] = useState([])
+  const [busy, setBusy] = useState('')
+  const [failedAction, setFailedAction] = useState()
+  const [error, fail] = useState('')
+  const [note, notify] = useState('')
+  const [query, filter] = useState('')
+  const [detail, show] = useState()
+  const [removing, confirm] = useState('')
+  const locked = !!busy
+
+  function reset(source) {
+    setForm(source)
+    choose([])
+    setScan(null)
+    show(null)
+    filter('')
+    confirm('')
+    fail('')
+    notify('')
+  }
+  async function run(action, payload, done) {
+    setBusy(action)
+    setFailedAction(action)
+    fail('')
+    notify('')
+    try {
+      const response = await connection.rpc.call('/git-skills', action, {
+        revision: state?.revision,
+        ...payload,
+      })
+      if (response.ok) await done(response.value)
+      else fail(response.error?.message || '请求未完成，请检查插件是否已启用。')
+    } catch (e) {
+      const status = String(e?.message).match(/HTTP (\d{3})/)
+      fail(
+        status
+          ? 'DSH 服务请求失败（HTTP ' + status[1] + '），请检查插件是否已启用。'
+          : e instanceof TypeError && e.message.startsWith('connection:')
+            ? 'DSH 返回的数据格式无效，请检查插件和宿主版本。'
+            : '无法连接 DSH，请检查宿主状态后刷新列表。',
+      )
+    } finally {
+      setBusy('')
+    }
+  }
+  const refresh = () =>
+    run('list', {}, (next) => {
+      setState(next)
+      reset(next.items.length ? null : empty)
+    })
+  useEffect(() => {
+    refresh()
+  }, [])
+  const inspect = (source) => {
+    reset(source)
+    return run('scan', source, (result) => {
+      setScan(result)
+      setForm(result.source)
+    })
+  }
+  function save(action, payload, message) {
+    run(action, payload, (next) => {
+      setState(next)
+      confirm('')
+      show(null)
+      if (action === 'install' || !next.items.length) reset(next.items.length ? null : empty)
+      notify(message)
+    })
+  }
+  const small = (text, onClick, disabled = false, variant = 'ghost') => (
+    <Button size="sm" variant={variant} disabled={locked || disabled} onClick={onClick}>
+      {text}
+    </Button>
+  )
+  const input = (key, label, placeholder) => (
+    <label className="gs-field">
+      {label}
+      <Input
+        value={form[key]}
+        aria-label={label}
+        disabled={locked}
+        autoComplete="off"
+        spellCheck={false}
+        placeholder={placeholder}
+        onChange={(e) => setForm({ ...form, [key]: e.target.value })}
+      />
+    </label>
+  )
+  const items = state?.items || []
+  const rows = (scan?.items || items).filter((i) => search(i, query))
+  const groups = new Map()
+  for (const item of rows) {
+    const key = JSON.stringify(item.source)
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(item)
+  }
+  const choices = new Map(scan?.items.filter((i) => chosen.includes(i.path)).map((i) => [i.name, i.path]))
+  const pickable = []
+  for (const item of rows.filter(available)) {
+    if (!choices.has(item.name)) choices.set(item.name, item.path)
+    if (choices.get(item.name) === item.path) pickable.push(item.path)
+  }
+  const selected = pickable.filter((p) => chosen.includes(p))
+  const updates = scan?.items.filter((i) => i.status === 'update').length
+  const submit = () => {
+    const n = scan.items.filter((i) => chosen.includes(i.path) && i.status === 'update').length
+    const title = [
+      chosen.length > n ? '安装 ' + (chosen.length - n) + ' 个' : '',
+      n ? '更新 ' + n + ' 个' : '',
+    ]
+      .filter(Boolean)
+      .join('，')
+    return small(
+      title || '安装所选',
+      () => save('install', { token: scan.token, paths: chosen }, '已' + title + '技能。'),
+      !chosen.length,
+      'primary',
+    )
+  }
+  function row(i) {
+    const key = scan ? i.path : i.name
+    const opened = detail?.key === key
+    const view = () =>
+      opened
+        ? show(null)
+        : run('preview', { name: i.name, path: i.path, token: scan?.token }, (text) => show({ key, text }))
+    return (
+      <div className="gs-row" key={key}>
+        <div className="gs-line">
+          {scan ? (
+            <Checkbox
+              label={i.name}
+              checked={chosen.includes(i.path)}
+              disabled={locked || !available(i)}
+              onChange={(on) =>
+                choose(
+                  on
+                    ? [...chosen.filter((p) => p !== choices.get(i.name)), i.path]
+                    : chosen.filter((p) => p !== i.path),
+                )
+              }
+            />
+          ) : (
+            <strong>{i.name}</strong>
+          )}
+          {scan && <span className={'gs-badge gs-' + i.status}>{labels[i.status]}</span>}
+          <span className="gs-fill" />
+          {small(opened ? '收起' : '查看', view)}
+          {!scan && (
+            <Switch
+              label={i.name}
+              checked={i.enabled}
+              disabled={locked}
+              onChange={(enabled) =>
+                save('toggle', { name: i.name, enabled }, i.name + (enabled ? ' 已启用' : ' 已停用'))
+              }
+            />
+          )}
+        </div>
+        <div className="gs-desc">{i.description}</div>
+        <div className="gs-meta">
+          {i.path === '.' ? '仓库根目录' : i.path}
+          {!scan && (
+            <>
+              {' '}
+              · <code title={i.commit}>{i.commit.slice(0, 8)}</code>
+            </>
+          )}
+          {!i.invocation.modelInvocable && ' · 禁止模型调用'}
+          {!i.invocation.userInvocable && ' · 禁止用户调用'}
+        </div>
+        {opened && (
+          <>
+            <pre tabIndex="0">{detail.text}</pre>
+            {!scan && (
+              <div className="gs-line">
+                {removing === key ? (
+                  <>
+                    移除本地快照？源仓库将保留。{small('取消', () => confirm(''))}
+                    {small(
+                      '确认移除',
+                      () => save('remove', { name: i.name }, i.name + ' 已移除'),
+                      false,
+                      'outline',
+                    )}
+                  </>
+                ) : (
+                  small('移除技能', () => confirm(key), false, 'outline')
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <section className="gs-panel" aria-label="Git 技能管理器">
+      <div className="gs-line">
+        <div className="gs-fill">
+          <h2>Git 技能管理器</h2>
+          <div className="gs-meta">
+            当前配置已安装 {items.length} 个技能，{items.filter((i) => i.enabled).length} 个已启用
+          </div>
+        </div>
+        {!form && small('刷新', refresh)}
+        {state && !form && small('添加仓库', () => reset(empty), false, 'primary')}
+      </div>
+      {error && (
+        <div className="gs-alert" role="alert">
+          {error}{' '}
+          {scan && ['install', 'preview'].includes(failedAction)
+            ? small('重新扫描', () =>
+                run('list', {}, (next) => {
+                  setState(next)
+                  return inspect(scan.source)
+                }),
+              )
+            : failedAction !== 'scan' && small('刷新列表', refresh)}
+        </div>
+      )}
+      <div role="status" hidden={!busy && !note}>
+        {locked ? (busy === 'scan' ? '正在读取 Git 仓库…' : '正在处理…') : note}
+      </div>
+      {form && !scan && (
+        <form
+          className="gs-card gs-form"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (!locked && form.url.trim()) inspect(form)
+          }}
+        >
+          <div className="gs-line">
+            <Branch />
+            <strong>从 Git 仓库安装</strong>
+          </div>
+          {input('url', '仓库地址', 'https://github.com/owner/repo.git 或 owner/repo')}
+          <div className="gs-options">
+            {input('ref', '分支、标签或提交', '默认分支')}
+            {input('subdir', '子目录', '整个仓库')}
+          </div>
+          <div className="gs-line">
+            <div className="gs-meta gs-fill">支持 HTTPS、SSH 和本机 Git 仓库。请勿在地址中填写令牌。</div>
+            {!!items.length && small('取消', () => reset(null))}
+            <Button type="submit" variant="primary" size="sm" disabled={locked || !form.url.trim()}>
+              扫描仓库
+            </Button>
+          </div>
+        </form>
+      )}
+      {scan && (
+        <div className="gs-card gs-form">
+          <div className="gs-line">
+            <Branch />
+            <strong>{repoName(form.url)}</strong>
+            <code title={scan.commit}>{scan.commit.slice(0, 8)}</code>
+            <span className="gs-fill" />
+            {small('修改来源', () => reset(form))}
+            {!!items.length && small('返回列表', () => reset(null))}
+          </div>
+          <div className="gs-meta">
+            {form.url} · {form.ref}
+            {form.subdir && ' · ' + form.subdir}
+          </div>
+          <div>
+            找到 {scan.items.length} 个技能，{updates} 个可更新。请查看说明，只安装信任的内容。
+          </div>
+          {new Set(scan.items.map((i) => i.name)).size < scan.items.length && (
+            <div className="gs-meta">同名技能只选一个，选择另一项将替换之前的选择。</div>
+          )}
+          {!!scan.warnings.length && (
+            <details>
+              <summary>已跳过 {scan.warnings.length} 个目录</summary>
+              {scan.warnings.map((w, n) => (
+                <p key={n}>{w}</p>
+              ))}
+            </details>
+          )}
+        </div>
+      )}
+      {(!form || scan) && (scan?.items || items).length > 3 && (
+        <Input
+          type="search"
+          value={query}
+          onChange={(e) => filter(e.target.value)}
+          aria-label="筛选技能"
+          placeholder="搜索名称、说明或路径"
+        />
+      )}
+      {scan && (
+        <div className="gs-line gs-actions">
+          <Checkbox
+            label="全选可用项"
+            disabled={locked || !pickable.length}
+            checked={!!selected.length && selected.length === pickable.length}
+            indeterminate={!!selected.length && selected.length < pickable.length}
+            onChange={(on) =>
+              choose(
+                on ? [...new Set([...chosen, ...pickable])] : chosen.filter((p) => !pickable.includes(p)),
+              )
+            }
+          />
+          <div className="gs-fill gs-meta">已选 {chosen.length} 个</div>
+          {submit()}
+        </div>
+      )}
+      {scan ? (
+        <div className="gs-card">{rows.map(row)}</div>
+      ) : (
+        !form &&
+        Array.from(groups, ([key, list]) => {
+          const { source } = list[0]
+          return (
+            <div className="gs-card" key={key}>
+              <div className="gs-repo">
+                <div className="gs-line">
+                  <Branch />
+                  <strong>{repoName(source.url)}</strong>
+                  <span className="gs-badge">{source.ref}</span>
+                  <span className="gs-fill" />
+                  {small('检查更新 / 补装', () => inspect(source), false, 'outline')}
+                </div>
+                <div className="gs-meta">
+                  {source.url}
+                  {source.subdir && ' · ' + source.subdir}
+                </div>
+              </div>
+              {list.map(row)}
+            </div>
+          )
+        })
+      )}
+      {query && !rows.length && <div className="gs-meta">没有匹配的技能。</div>}
+    </section>
+  )
+}

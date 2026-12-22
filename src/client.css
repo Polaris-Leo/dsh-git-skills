@@ -1,0 +1,127 @@
+.gs-panel {
+  --line: var(--dsw-alias-border-l2);
+  --accent: var(--dsw-alias-brand-primary);
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--dsw-alias-label-primary);
+  container-type: inline-size;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.gs-panel h2 {
+  margin: 0 0 3px;
+  font-size: 18px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+.gs-panel strong {
+  font-weight: 550;
+  min-width: 0;
+  font-size: 14px;
+}
+.gs-panel .gs-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.gs-panel .gs-line > svg {
+  color: var(--accent);
+}
+.gs-panel .gs-fill {
+  flex: 1;
+  min-width: 0;
+}
+.gs-panel .gs-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  min-width: 0;
+}
+.gs-panel .gs-card:empty {
+  display: none;
+}
+.gs-panel .gs-form {
+  display: grid;
+  gap: 16px;
+  padding: 20px;
+}
+.gs-panel .gs-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.gs-panel .gs-field {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.gs-panel .gs-field > span {
+  box-sizing: border-box;
+  width: 100%;
+}
+.gs-panel .gs-row,
+.gs-panel .gs-repo {
+  padding: 14px 18px;
+}
+.gs-panel .gs-repo {
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  border-radius: 13px 13px 0 0;
+}
+.gs-panel .gs-row + .gs-row,
+.gs-panel .gs-repo + .gs-row {
+  border-top: 1px solid var(--line);
+}
+.gs-panel .gs-meta {
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
+  margin-top: 4px;
+}
+.gs-panel .gs-desc {
+  margin-top: 4px;
+  color: var(--dsw-alias-label-secondary);
+}
+.gs-panel .gs-badge {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+  border-radius: 6px;
+  padding: 1px 6px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+.gs-panel .gs-update,
+.gs-panel .gs-new,
+.gs-panel [role='status'] {
+  color: var(--accent);
+}
+.gs-panel .gs-alert,
+.gs-panel .gs-conflict {
+  color: var(--dsw-alias-state-warn-primary);
+}
+.gs-panel pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  padding: 14px;
+  border-radius: 9px;
+  max-height: 300px;
+  overflow: auto;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+}
+.gs-panel .gs-actions {
+  padding: 0 4px;
+}
+@container (max-width: 470px) {
+  .gs-panel .gs-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .gs-panel .gs-form,
+  .gs-panel .gs-row,
+  .gs-panel .gs-repo {
+    padding: 12px;
+  }
+  .gs-panel .gs-line > .gs-meta.gs-fill {
+    flex-basis: 100%;
+  }
+}
