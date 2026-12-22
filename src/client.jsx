@@ -86,6 +86,34 @@ function Panel({ connection }) {
   const [query, filter] = useState('')
   const [detail, show] = useState()
   const [removing, confirm] = useState('')
+  const [proxy, setProxy] = useState()
+  const [proxyError, setProxyError] = useState('')
+  const [detecting, setDetecting] = useState(false)
+  const proxyRequest = React.useRef(0)
+  const checkProxy = React.useCallback(async () => {
+    const id = ++proxyRequest.current
+    setDetecting(true)
+    try {
+      const result = await connection.rpc.call('/git-skills', 'proxyStatus', {})
+      if (id !== proxyRequest.current) return
+      if (result.ok) {
+        setProxy(result.value)
+        setProxyError('')
+      } else setProxyError(result.error?.message || '检测失败，请重试。')
+    } catch {
+      if (id === proxyRequest.current) setProxyError('代理检测失败，请重试。')
+    } finally {
+      if (id === proxyRequest.current) setDetecting(false)
+    }
+  }, [connection])
+  useEffect(() => {
+    checkProxy()
+    window.addEventListener('focus', checkProxy)
+    return () => {
+      ++proxyRequest.current
+      window.removeEventListener('focus', checkProxy)
+    }
+  }, [checkProxy])
   const locked = !!busy
   useEffect(() => {
     if (!scan) return
@@ -139,6 +167,7 @@ function Panel({ connection }) {
   }, [])
   const inspect = (source) => {
     reset(source)
+    checkProxy()
     return run('scan', source, (result) => {
       setScan(result)
       setForm(result.source)
@@ -292,6 +321,35 @@ function Panel({ connection }) {
         </div>
         {!form && small('刷新', refresh)}
         {state && !form && small('添加仓库', () => reset(empty), false, 'primary')}
+      </div>
+      <div className="gs-line gs-card gs-proxy">
+        <div className="gs-fill">
+          <strong>使用系统代理</strong>
+          <div className="gs-meta">
+            {proxyError ||
+              (!proxy
+                ? '正在检测…'
+                : proxy.warning && proxy.enabled
+                  ? proxy.warning
+                  : (proxy.server
+                      ? '已检测到 ' + proxy.server + '（' + proxy.source + '）'
+                      : '未检测到系统代理') + (proxy.enabled ? ' · 仅用于 HTTPS 仓库' : ' · 已关闭'))}
+          </div>
+        </div>
+        {small(detecting ? '检测中…' : '重新检测', checkProxy, detecting)}
+        <Switch
+          label="使用系统代理"
+          checked={proxy?.enabled ?? false}
+          disabled={locked || !proxy || detecting}
+          onChange={(enabled) =>
+            run('setProxy', { enabled }, (value) => {
+              ++proxyRequest.current
+              setDetecting(false)
+              setProxyError('')
+              setProxy(value)
+            })
+          }
+        />
       </div>
       {error && (
         <div className="gs-alert" role="alert">

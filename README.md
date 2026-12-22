@@ -22,6 +22,15 @@ dsh plugin --profile web add @nakiripolaris/dsh-git-skills --ignore-scripts
 
 两个配置各自管理技能。若入口未出现，在「插件」中检查 `@nakiripolaris/dsh-git-skills` 是否已启用，刷新后重试。插件详情页也能管理技能。
 
+## 使用系统代理
+
+「插件 → Git 技能」顶部的「使用系统代理」默认开启。打开页面、窗口重新获得焦点或点击「重新检测」可查看当前代理。扫描 HTTPS 仓库和检查更新时会重新读取配置。检测仅表示找到代理设置，连通性以实际扫描为准。
+
+- 优先检测 DSH 宿主所在电脑的手动代理，包括 macOS、Windows 当前用户和 Linux GNOME。未找到时依次检查宿主进程的 `HTTPS_PROXY`、`ALL_PROXY`、`HTTP_PROXY` 及其小写形式。支持 HTTP、HTTPS 和 SOCKS 代理。常用域名例外和 `NO_PROXY` 交给 Git 处理。
+- 没有代理时按 Git 默认方式访问。仅检测到 PAC 自动配置或设置无效时会提示，不执行 PAC 脚本，代理连接失败也不会自动改为直连。
+- 关闭后，下一次 HTTPS 拉取不再使用插件检测到的系统代理和代理环境变量。单独设置的 Git 代理仍按 Git 自身配置生效。SSH 和本地仓库不受此开关影响。
+- 每个 DSH 配置独立保存开关。插件只在 `git-skills/proxy.json` 写入布尔值，不保存代理地址、账号或密码，不修改系统代理或全局 Git 配置。
+
 ## 安装第一个技能
 
 1. 打开「插件 → Git 技能」。第一次会直接显示导入表单，之后点击「添加仓库」。
