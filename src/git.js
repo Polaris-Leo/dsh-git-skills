@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { readdirSync, statSync, statfsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, isAbsolute } from 'node:path'
@@ -10,10 +11,13 @@ export function check(ok, message) {
   if (!ok) throw new Notice(message)
 }
 const MB = 1024 * 1024
+const device = /^(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9¹²³]) *(?:\.|$)/i
 const safePath = (path) =>
   path.length < 1024 &&
-  !/[\p{Cc}\p{Cf}\\:\uFFFD]/u.test(path) &&
-  path.split('/').every((s) => s && !/^(?:\.git|\.{1,2}|git~1)$/i.test(s) && !/[. ]$/.test(s))
+  !/[\p{Cc}\p{Cf}\\:<>"|?*\uFFFD]/u.test(path) &&
+  path
+    .split('/')
+    .every((s) => s && !device.test(s) && !/^(?:\.git|\.{1,2}|git~1)$/i.test(s) && !/[. ]$/.test(s))
 
 export function sourceOf(input) {
   let url = input.url?.trim()
@@ -49,7 +53,18 @@ export function sourceOf(input) {
   return { url, ref, subdir }
 }
 
-function git(cwd, signal, args, input) {
+// Force even small fetches into a pack so unrelated objects are counted
+// before ls-tree applies the skill/subdirectory limits.
+function packBytes(cwd) {
+  const dir = join(cwd, 'objects', 'pack')
+  let bytes = 0
+  for (const file of readdirSync(dir)) {
+    bytes += statSync(join(dir, file), { throwIfNoEntry: false })?.size ?? 0
+  }
+  return bytes
+}
+
+function git(cwd, signal, args, input, budget) {
   return new Promise((resolve, reject) => {
     const env = {
       ...process.env,
@@ -67,19 +82,45 @@ function git(cwd, signal, args, input) {
       'GIT_ALTERNATE_OBJECT_DIRECTORIES',
     ])
       delete env[key]
+    const command = [
+      '-c',
+      'core.hooksPath=' + join(cwd, 'no-hooks'),
+      '-c',
+      'fetch.fsckObjects=true',
+      '-c',
+      'http.followRedirects=false',
+      ...args,
+    ]
+    let program = 'git'
+    let monitor,
+      exceeded = false
+    if (budget && process.platform !== 'win32') {
+      // RLIMIT_FSIZE is inherited by index-pack, even after cancellation.
+      // Pass all repository data as positional arguments, never shell code.
+      program = '/bin/sh'
+      command.unshift(
+        '-c',
+        'blocks=$1; shift; if [ -z "$BASH_VERSION" ]; then blocks=$((blocks*2)); fi; ulimit -f "$blocks" || exit 1; exec git "$@"',
+        'git-fetch',
+        String(Math.ceil(budget / 1024)),
+      )
+    }
     const child = execFile(
-      'git',
-      [
-        '-c',
-        'core.hooksPath=' + join(cwd, 'no-hooks'),
-        '-c',
-        'fetch.fsckObjects=true',
-        '-c',
-        'http.followRedirects=false',
-        ...args,
-      ],
+      program,
+      command,
       { cwd, env, signal, timeout: 90000, maxBuffer: 68 * MB, encoding: 'buffer' },
-      (error, out) => {
+      (error, out, stderr) => {
+        clearInterval(monitor)
+        if (budget) {
+          try {
+            exceeded ||=
+              packBytes(cwd) >= budget ||
+              (error && /file too large|file size limit|signal 25/i.test(stderr.toString()))
+          } catch {
+            return reject(new Notice('无法检查 Git 临时目录。'))
+          }
+          if (exceeded) return reject(new Notice('仓库过大，请使用仅含所需技能的仓库。'))
+        }
         if (!error) return resolve(out)
         reject(
           new Notice(
@@ -92,6 +133,20 @@ function git(cwd, signal, args, input) {
         )
       },
     )
+    if (budget) {
+      monitor = setInterval(() => {
+        try {
+          if (packBytes(cwd) < budget) return
+        } catch {
+          /* fail closed */
+        }
+        exceeded = true
+        clearInterval(monitor)
+        if (process.platform === 'win32' && child.pid) {
+          execFile('taskkill.exe', ['/pid', String(child.pid), '/T', '/F'], () => child.kill())
+        } else child.kill()
+      }, 25)
+    }
     child.stdin.on('error', () => {})
     child.stdin.end(input)
   })
@@ -154,12 +209,32 @@ async function blobs(run, files) {
   return result
 }
 
-export async function scanGit(source, signal) {
+export async function scanGit(source, signal, budget = 128 * MB) {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-git-skills-'))
   const run = (args, input) => git(cwd, signal, args, input)
   try {
     await run(['init', '--bare', '--template=', '.'])
-    await run(['fetch', '--depth=1', '--no-tags', '--no-recurse-submodules', '--', source.url, source.ref])
+    const disk = statfsSync(cwd)
+    check(disk.bavail * disk.bsize >= budget + 64 * MB, '临时目录剩余空间不足，请清理后重试。')
+    await git(
+      cwd,
+      signal,
+      [
+        '-c',
+        'fetch.unpackLimit=1',
+        '-c',
+        'gc.auto=0',
+        'fetch',
+        '--depth=1',
+        '--no-tags',
+        '--no-recurse-submodules',
+        '--',
+        source.url,
+        source.ref,
+      ],
+      undefined,
+      budget,
+    )
     const rev = async (spec) => (await run(['rev-parse', '--verify', spec])).toString().trim()
     const commit = await rev('FETCH_HEAD^{commit}')
     const trees = new Map([['.', await rev('FETCH_HEAD^{tree}')]])

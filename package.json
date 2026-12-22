@@ -1,6 +1,6 @@
 {
   "name": "@nakiripolaris/dsh-git-skills",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "从 Git 仓库预览、安装和管理 DeepSeek Harness 技能",
   "author": "Polaris-Leo",
   "repository": {
@@ -25,7 +25,7 @@
   "type": "module",
   "engines": {
     "node": "^22.19.0 || >=24",
-    "dsh": ">=0.3.0-rc.4 <0.4.0-0"
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
   },
   "main": "./src/index.js",
   "exports": {
@@ -61,6 +61,7 @@
   },
   "devDependencies": {
     "esbuild": "0.28.2",
-    "prettier": "3.10.3"
+    "prettier": "3.10.3",
+    "semver": "7.8.6"
   }
 }

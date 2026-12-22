@@ -1,11 +1,12 @@
 import { test } from 'node:test'
+import { satisfies } from 'semver'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { Manager, endpoint } from '../src/manager.js'
-import { sourceOf } from '../src/git.js'
+import { sourceOf, scanGit } from '../src/git.js'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'git skills-'))
@@ -42,7 +43,8 @@ function fixture(t) {
   const skill = (name) =>
     '---\nname: ' +
     name +
-    '\ndescription: >-\n  test description\ndisable-model-invocation: true\n---\nInstructions'
+    '\ndescription: >-\n  test description\ndisable-model-invocation: true\n---\nInstructions for ' +
+    name
   write('skills/a/SKILL.md', skill('alpha'))
   write('skills/a/refs/help.txt', 'one')
   write('skills/b/SKILL.md', skill('beta'))
@@ -66,7 +68,7 @@ test('preview, selective install at pinned commit, restart, toggle, update asset
   const [candidate] = await m.provider.list()
   assert.equal((await m.provider.list()).length, 1)
   assert.equal(candidate.invocation.modelInvocable, false)
-  assert.equal((await m.provider.get(candidate)).content, 'Instructions')
+  assert.equal((await m.provider.get(candidate)).content, 'Instructions for alpha')
   const resource = async () =>
     readFileSync(join((await m.provider.list())[0].resourceBase.path, 'refs/help.txt'), 'utf8')
   assert.equal(await resource(), 'one')
@@ -123,7 +125,7 @@ test('reject unsafe trees and invalid policy but keep valid siblings', async (t)
     ['beta'],
   )
   assert.equal(result.warnings.length, 5)
-  assert.match(await m.run('preview', { token: result.token, path: 'skills/b' }), /Instructions/)
+  assert.equal(await m.run('preview', { token: result.token, path: 'skills/b' }), skill('beta'))
   await assert.rejects(
     m.run('install', { revision: 'initial', token: result.token, paths: ['skills/b', 'skills/a'] }),
   )
@@ -164,9 +166,10 @@ test('stale tokens, profile isolation and invalidation', async (t) => {
   const old = await scan()
   const current = await scan()
   const select = (token) => m.run('install', { token, revision: 'initial', paths: ['skills/a', 'skills/b'] })
-  await assert.rejects(select(old.token), /过期/)
+  assert.match(await m.run('preview', { token: old.token, path: 'skills/b' }), /Instructions for beta/)
   const peer = new Manager(dir)
   await select(current.token)
+  await assert.rejects(m.run('preview', { token: old.token, path: 'skills/b' }), /过期/)
   assert.equal(changes, 1)
   await assert.rejects(peer.run('remove', { revision: 'initial', name: 'alpha' }), /刷新/)
   assert.equal((await peer.run('list')).items.length, 2)
@@ -215,8 +218,9 @@ test('only committed changes invalidate both host and existing session catalogs'
   let request
   const ctx = {
     profileContext: { dir },
+    on: () => {},
     skills: {
-      list: async () => [],
+      snapshot: async () => ({ complete: true, skills: [] }),
       registerProvider: (create) =>
         create({ invalidate: () => events.push('host'), signal: lifetime.signal }),
     },
@@ -249,4 +253,176 @@ test('only committed changes invalidate both host and existing session catalogs'
     assert.deepEqual(events.splice(0), ['host', 'plugin-manager/changed'])
   }
   lifetime.abort()
+})
+
+async function installPair(m, repo) {
+  const { token } = await m.run('scan', { url: repo })
+  return m.run('install', { token, paths: ['skills/a', 'skills/b'], revision: 'initial' })
+}
+
+test('a dead writer releases its lock, a live one excludes other writers', async (t) => {
+  const { repo, dir } = fixture(t)
+  const holder = new Manager(dir)
+  const m = new Manager(dir)
+  const scan = await m.run('scan', { url: repo })
+  const write = () => m.run('install', { token: scan.token, paths: ['skills/a'], revision: 'initial' })
+  mkdirSync(join(dir, '.lock'), { recursive: true })
+  const moduleURL = new URL('../src/manager.js', import.meta.url)
+  execFileSync(process.execPath, [
+    '--input-type=module',
+    '-e',
+    `
+ import {Manager} from '${moduleURL}'
+ const writer=new Manager(${JSON.stringify(dir)})
+ writer.lock()
+ process.exit(0)
+ `,
+  ])
+  const live = holder.lock()
+  try {
+    await assert.rejects(write(), /锁定/)
+  } finally {
+    live.close()
+  }
+  await write()
+  assert.equal(m.state.items.length, 1)
+})
+
+test('even unrelated fetched objects count against the temporary pack budget', async (t) => {
+  const { repo, write, commit } = fixture(t)
+  const { randomBytes } = await import('node:crypto')
+  write('unrelated.bin', randomBytes(2 * 1024 * 1024))
+  commit()
+  await assert.rejects(
+    scanGit(sourceOf({ url: repo, subdir: 'skills/a' }), undefined, 1024 * 1024),
+    /仓库过大/,
+  )
+})
+
+test('skip Windows device paths and forbidden characters, preserving valid neighbours', async (t) => {
+  const { repo, write, commit, dir } = fixture(t)
+  for (const component of [
+    'CON',
+    'Nul.txt',
+    'dir/COM1.ps1',
+    'lpt².x',
+    'a*',
+    'a|b',
+    'x"',
+    'a<b',
+    'aux .js',
+    'a?',
+  ]) {
+    assert.throws(() => sourceOf({ url: repo, subdir: 'ok/' + component }), /目录/)
+  }
+  write('skills/a/PRN.txt', 'bad')
+  write('skills/b/CONSOLE.txt', 'ok')
+  commit()
+  const s = await new Manager(dir).run('scan', { url: repo })
+  assert.deepEqual(
+    s.items.map((i) => i.name),
+    ['beta'],
+  )
+  assert.equal(s.warnings.length, 1)
+})
+
+test('a host registration during staging cancels the entire install', async (t) => {
+  const { repo, dir } = fixture(t)
+  let calls = 0
+  const m = new Manager(dir, async () => new Set(++calls >= 3 ? ['beta'] : []))
+  await assert.rejects(installPair(m, repo), /同名/)
+  assert.deepEqual(new Manager(dir).state.items, [])
+})
+
+test('provider sees peer commits and only reports current snapshot failures', async (t) => {
+  const { repo, dir } = fixture(t)
+  const writer = new Manager(dir)
+  const reader = new Manager(dir)
+  const warnings = []
+  reader.warn = (message) => warnings.push(message)
+  let invalidations = 0
+  reader.invalidate = () => invalidations++
+  await installPair(writer, repo)
+  const [a, b] = await reader.provider.list()
+  assert.equal(invalidations, 1)
+  const current = reader.provider.get(a)
+  const next = {
+    ...writer.state,
+    revision: 'changed',
+    items: writer.state.items.filter((i) => i.id === a.locator),
+  }
+  writeFileSync(reader.file, JSON.stringify(next))
+  reader.refresh()
+  assert.equal((await current).content, 'Instructions for alpha')
+  assert.equal(await reader.provider.get(b), undefined)
+  assert.equal(warnings.length, 0)
+  writeFileSync(a.path, 'not a skill')
+  assert.equal(await reader.provider.get(a), undefined)
+  rmSync(a.path)
+  assert.equal(await reader.provider.get(a), undefined)
+  assert.equal(warnings.length, 2)
+  assert.match(warnings[1], /alpha/)
+  assert.match(await reader.run('preview', { name: 'alpha' }), /移除后重新安装/)
+  await reader.run('remove', { revision: 'changed', name: 'alpha' })
+  assert.equal(await writer.provider.get(a), undefined)
+  assert.deepEqual(await writer.provider.list(), [])
+})
+
+test('concurrent previews have separate expiry and bounded capacity', async (t) => {
+  const { repo, dir, skill } = fixture(t)
+  const m = new Manager(dir)
+  t.after(() => m.dispose())
+  const scan = () => m.run('scan', { url: repo })
+  const a = await scan()
+  const b = await scan()
+  const preview = ({ token }) => m.run('preview', { token, path: 'skills/b' })
+  assert.equal(await preview(a), skill('beta'))
+  await m.run('discard', { token: a.token })
+  await assert.rejects(preview(a), /过期/)
+  assert.equal(await preview(b), skill('beta'))
+  for (let i = 0; i < 3; i++) await scan()
+  await assert.rejects(scan(), /扫描结果/)
+  assert.equal(await preview(b), skill('beta'))
+})
+
+test('a registration during the final registry read prevents publication', async (t) => {
+  const { repo, dir } = fixture(t)
+  let calls = 0
+  const m = new Manager(dir, async () => {
+    if (++calls === 3) m.registryVersion++
+    return new Set()
+  })
+  await assert.rejects(installPair(m, repo), /刷新/)
+  assert.deepEqual(new Manager(dir).state.items, [])
+})
+
+test('a cached host observes another writer without polling the RPC list', { timeout: 5000 }, async (t) => {
+  const { repo, dir } = fixture(t)
+  const reader = new Manager(dir)
+  t.after(() => reader.dispose())
+  const changed = new Promise((resolve) => {
+    reader.invalidate = resolve
+  })
+  reader.watch()
+  await installPair(new Manager(dir), repo)
+  await Promise.race([
+    changed,
+    new Promise((_, reject) => {
+      const timer = setTimeout(() => reject(Error('no invalidation')), 3500)
+      t.after(() => clearTimeout(timer))
+    }),
+  ])
+  assert.equal(reader.state.items.length, 2)
+})
+
+test('manifest and lockfile admit supported DSH releases and exclude other prerelease lines', () => {
+  const read = (name) => JSON.parse(readFileSync(new URL('../' + name, import.meta.url)))
+  const { version, engines } = read('package.json')
+  const lock = read('package-lock.json').packages['']
+  assert.equal(lock.version, version)
+  assert.deepEqual(lock.engines, engines)
+  for (const v of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0', '0.3.1'])
+    assert(satisfies(v, engines.dsh), v)
+  for (const v of ['0.2.2', '0.3.0-alpha.1', '0.3.0-rc.0', '0.3.1-rc.1', '0.4.0-rc.1', '0.4.0'])
+    assert(!satisfies(v, engines.dsh), v)
 })

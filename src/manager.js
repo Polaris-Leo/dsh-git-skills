@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
-import { readFileSync } from 'node:fs'
-import { mkdir, rename, rm, readFile, writeFile } from 'node:fs/promises'
+import { DatabaseSync } from 'node:sqlite'
+import { readFileSync, renameSync, watchFile, unwatchFile } from 'node:fs'
+import { mkdir, rm, readFile, writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { check, Notice, parseSkill, scanGit, sourceOf } from './git.js'
 
@@ -18,6 +19,10 @@ function classify(item, source, installed, external) {
 }
 
 export class Manager {
+  pending = new Map()
+  registryVersion = 0
+  warn = (message) => console.warn(message)
+
   constructor(dir, external = async () => new Set()) {
     this.dir = dir
     this.external = external
@@ -25,8 +30,9 @@ export class Manager {
     this.state = this.load()
     this.provider = {
       name: provider,
-      list: async () =>
-        this.state.items
+      list: async () => {
+        this.refresh()
+        return this.state.items
           .filter((i) => i.enabled)
           .map((i) => {
             const base = this.location(i.id)
@@ -42,21 +48,58 @@ export class Manager {
               path: join(base, 'SKILL.md'),
               resourceBase: { kind: 'directory', path: base },
             }
-          }),
+          })
+      },
       get: async (candidate) => {
-        const item = this.state.items.find((i) => i.id === candidate.locator && i.enabled)
+        const item = this.current(candidate.locator)
         if (!item) return
         try {
           const { content, metadata } = parseSkill(
             await readFile(join(this.location(item.id), 'SKILL.md'), 'utf8'),
           )
-          if (!this.state.items.includes(item)) return
+          if (!this.current(item.id)) return
           return { ...candidate, content, metadata }
-        } catch {
+        } catch (error) {
+          if (this.current(item.id)) this.report(item, error)
           return undefined
         }
       },
     }
+  }
+
+  current(id) {
+    this.refresh()
+    return this.state.items.find((i) => i.id === id && i.enabled)
+  }
+
+  report(item, error) {
+    const reason = error.code === 'ENOENT' ? '文件缺失' : '文件无法读取或格式无效'
+    this.warn('技能 ' + item.name + ' 的 SKILL.md ' + reason + '，请移除后重新安装。')
+  }
+
+  // SQLite owns the OS lock only while this connection is open. A crash
+  // releases it without having to guess the age or PID of another writer.
+  lock() {
+    let db
+    try {
+      db = new DatabaseSync(join(this.dir, 'writer.sqlite'))
+      db.exec('BEGIN IMMEDIATE')
+      return db
+    } catch {
+      db?.close()
+      throw new Notice('无法锁定目录，请检查写入权限或稍后重试。')
+    }
+  }
+
+  watch() {
+    this.onChange = () => {
+      try {
+        this.refresh()
+      } catch {
+        this.warn('无法刷新 Git 技能目录，请检查状态文件。')
+      }
+    }
+    watchFile(this.file, { persistent: false, interval: 350 }, this.onChange)
   }
 
   location(id) {
@@ -77,44 +120,77 @@ export class Manager {
   refresh() {
     const current = this.load()
     if (this.state.revision !== current.revision) {
+      this.clearScans()
       this.state = current
       this.invalidate?.()
     }
   }
+  expire(token) {
+    clearTimeout(this.pending.get(token)?.timer)
+    this.pending.delete(token)
+  }
+  clearScans() {
+    for (const token of this.pending.keys()) this.expire(token)
+  }
   dispose() {
-    clearTimeout(this.expiry)
-    this.pending = undefined
+    this.clearScans()
+    if (this.onChange) unwatchFile(this.file, this.onChange)
+  }
+  lookup(token) {
+    const scan = this.pending.get(token)
+    check(scan && Date.now() < scan.until, expired)
+    return scan
   }
   async run(action, input = {}, signal) {
     if (action === 'list') {
       this.refresh()
       return this.state
     }
+    if (action === 'discard') {
+      this.expire(input.token)
+      return true
+    }
     if (action === 'preview') {
+      this.refresh()
       if (input.token) {
-        const scan = this.pending
-        check(scan && scan.token === input.token, expired)
+        const scan = this.lookup(input.token)
         const item = scan.items.find((i) => i.path === input.path)
         check(item, expired)
         return preview(scan.objects.get(item.files.find((f) => f.path === 'SKILL.md').oid).toString())
       }
       const item = this.state.items.find((i) => i.name === input.name)
       check(item, stale)
-      return preview(await readFile(join(this.location(item.id), 'SKILL.md'), 'utf8'))
+      try {
+        const raw = await readFile(join(this.location(item.id), 'SKILL.md'), 'utf8')
+        parseSkill(raw)
+        return preview(raw)
+      } catch (error) {
+        this.refresh()
+        check(
+          this.state.items.some((i) => i.id === item.id),
+          stale,
+        )
+        this.report(item, error)
+        return 'SKILL.md 缺失、无法读取或格式无效，请移除后重新安装。'
+      }
     }
     check(!this.busy, '另一个操作正在进行，请稍后重试。')
     this.busy = true
     try {
       this.refresh()
       if (action === 'scan') {
+        check(this.pending.size < 4, '已有四份扫描结果，请关闭不需要的预览或等待过期。')
         const source = sourceOf(input)
         const scan = await scanGit(source, signal)
         const external = await this.external()
         signal?.throwIfAborted()
-        this.dispose()
         const token = randomUUID()
-        this.pending = { ...scan, token, revision: this.state.revision }
-        this.expiry = setTimeout(() => this.dispose(), 600000).unref()
+        this.pending.set(token, {
+          ...scan,
+          revision: this.state.revision,
+          until: Date.now() + 600000,
+          timer: setTimeout(() => this.expire(token), 600000).unref(),
+        })
         return {
           source,
           token,
@@ -135,10 +211,7 @@ export class Manager {
 
   async change(action, input, signal) {
     await mkdir(this.dir, { recursive: true, mode: 0o700 })
-    const lock = join(this.dir, '.lock')
-    await mkdir(lock).catch(() => {
-      throw new Notice('无法锁定目录，请检查写入权限或稍后重试。')
-    })
+    const lock = this.lock()
     const revision = randomUUID()
     const temp = this.file + '.' + revision
     const created = []
@@ -147,14 +220,14 @@ export class Manager {
       check(this.load().revision === input.revision, stale)
       const old = this.state.items
       let items = [...old]
+      const names = new Set()
       if (action === 'install') {
-        const scan = this.pending
-        check(scan && input.token === scan.token && scan.revision === input.revision, expired)
+        const scan = this.lookup(input.token)
+        check(scan.revision === input.revision, expired)
         check(
           Array.isArray(input.paths) && input.paths.length && input.paths.length <= scan.items.length,
           '请选择要安装的技能。',
         )
-        const names = new Set()
         const external = await this.external()
         for (const path of input.paths) {
           const item = scan.items.find((i) => i.path === path)
@@ -202,11 +275,20 @@ export class Manager {
       }
       const next = { revision, items: items.sort((a, b) => a.name.localeCompare(b.name)) }
       await writeFile(temp, JSON.stringify(next, null, 2), { flag: 'wx', mode: 0o600 })
+      // Do all asynchronous staging first. No host callbacks can run between
+      // the final version check and the synchronous atomic rename.
+      if (names.size) {
+        const version = this.registryVersion
+        const external = await this.external()
+        check(version === this.registryVersion, stale)
+        check(![...names].some((name) => external.has(name)), '技能与现有技能同名，请重新扫描。')
+      }
       signal?.throwIfAborted()
-      await rename(temp, this.file)
+      check(this.load().revision === input.revision, stale)
+      renameSync(temp, this.file)
       committed = true
       this.state = next
-      this.dispose()
+      this.clearScans()
       this.invalidate?.()
       for (const i of old) {
         if (!items.some((row) => row.id === i.id))
@@ -219,7 +301,7 @@ export class Manager {
           rm(temp, { force: true }),
           ...created.map((dir) => rm(dir, { recursive: true, force: true })),
         ])
-      await rm(lock, { recursive: true, force: true })
+      lock.close()
     }
   }
 }
