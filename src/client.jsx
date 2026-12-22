@@ -87,6 +87,12 @@ function Panel({ connection }) {
   const [detail, show] = useState()
   const [removing, confirm] = useState('')
   const locked = !!busy
+  useEffect(() => {
+    if (!scan) return
+    return () => {
+      connection.rpc.call('/git-skills', 'discard', { token: scan.token }).catch(() => {})
+    }
+  }, [scan, connection])
 
   function reset(source) {
     setForm(source)
@@ -344,7 +350,8 @@ function Panel({ connection }) {
             {form.subdir && ' · ' + form.subdir}
           </div>
           <div>
-            找到 {scan.items.length} 个技能，{updates} 个可更新。请查看说明，只安装信任的内容。
+            找到 {scan.items.length} 个技能，{updates} 个可更新。这里只预览
+            SKILL.md。请在源仓库核对该提交的脚本和依赖，只安装信任的内容。
           </div>
           {new Set(scan.items.map((i) => i.name)).size < scan.items.length && (
             <div className="gs-meta">同名技能只选一个，选择另一项将替换之前的选择。</div>
