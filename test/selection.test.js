@@ -7,6 +7,7 @@ import {
   noEnabledUpdates,
   splitSelection,
   updateNames,
+  visibleRemoval,
 } from '../src/selection.js'
 
 const item = (name, extra = {}) => ({
@@ -100,6 +101,21 @@ test('unselected matches are not reported and same-name visible items do not sta
     visible: [],
     hidden: paths('gone-skill'),
   })
+})
+
+test('pending removal survives only while its skill stays visible under the current filter', () => {
+  assert.equal(visibleRemoval('alpha-skill', items, ''), 'alpha-skill')
+  assert.equal(visibleRemoval('alpha-skill', items, 'alpha'), 'alpha-skill')
+  assert.equal(visibleRemoval('alpha-skill', items, 'beta'), '')
+  assert.equal(visibleRemoval('alpha-skill', items, 'zzz'), '')
+  assert.equal(visibleRemoval('missing-skill', items, ''), '')
+  assert.equal(visibleRemoval('', items, 'alpha'), '')
+  const hidden = visibleRemoval('alpha-skill', items, 'beta')
+  assert.equal(
+    visibleRemoval(hidden, items, ''),
+    '',
+    'returning from a hidden filter requires a fresh confirmation',
+  )
 })
 
 test('update choices include only updatable skills and enabled choices exclude disabled ones', () => {
