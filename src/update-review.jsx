@@ -1,14 +1,19 @@
 import * as React from 'react'
 import { Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
 import { Diagnosis } from './diagnosis.jsx'
-import { updateNames, enabledUpdateNames } from './selection.js'
+import { updateNames, enabledUpdateChoice } from './selection.js'
 
 export function UpdateReview({ scan, chosen, choose, small, locked, back, recheck, apply, detail, preview }) {
   const options = updateNames(scan)
-  const enabledOptions = enabledUpdateNames(scan)
+  const enabledChoice = enabledUpdateChoice(scan)
+  const [updateNotice, setUpdateNotice] = React.useState('')
   const current = scan.items.filter((i) => i.status === 'same').length
   const blocked = scan.items.length - current - options.length
   const all = options.length > 0 && chosen.length === options.length
+  const selectEnabled = () => {
+    choose(enabledChoice.names)
+    setUpdateNotice(enabledChoice.notice)
+  }
   return (
     <div className="gs-card gs-updates">
       <div className="gs-repo">
@@ -34,9 +39,12 @@ export function UpdateReview({ scan, chosen, choose, small, locked, back, rechec
               checked={all}
               disabled={locked}
               indeterminate={!!chosen.length && !all}
-              onChange={(on) => choose(on ? options : [])}
+              onChange={(on) => {
+                setUpdateNotice('')
+                choose(on ? options : [])
+              }}
             />
-            {small('只选已启用', () => choose(enabledOptions), !enabledOptions.length)}
+            {small('只选已启用', selectEnabled)}
             <span className="gs-fill">
               已选 {chosen.length} / {options.length}
             </span>
@@ -47,6 +55,11 @@ export function UpdateReview({ scan, chosen, choose, small, locked, back, rechec
               'primary',
             )}
           </div>
+          {updateNotice && !chosen.length && !enabledChoice.names.length && (
+            <div className="gs-meta gs-update-notice" role="status">
+              {updateNotice}
+            </div>
+          )}
           <div className="gs-meta">更新保留启停状态。请先核对来源和提交，新版可能包含脚本与资源。</div>
         </div>
       )}
@@ -63,7 +76,10 @@ export function UpdateReview({ scan, chosen, choose, small, locked, back, rechec
                     label={i.name}
                     disabled={locked}
                     checked={chosen.includes(i.name)}
-                    onChange={(on) => choose(on ? [...chosen, i.name] : chosen.filter((n) => n !== i.name))}
+                    onChange={(on) => {
+                      setUpdateNotice('')
+                      choose(on ? [...chosen, i.name] : chosen.filter((n) => n !== i.name))
+                    }}
                   />
                 ) : (
                   <strong>{i.name}</strong>

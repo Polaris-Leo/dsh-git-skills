@@ -86,6 +86,9 @@
 .gs-panel .gs-hidden-count {
   color: var(--dsw-alias-state-warn-primary);
 }
+.gs-panel .gs-meta.gs-update-notice {
+  color: var(--dsw-alias-state-warn-primary);
+}
 .gs-panel .gs-desc {
   margin-top: 4px;
   color: var(--dsw-alias-label-secondary);
