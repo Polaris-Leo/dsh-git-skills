@@ -4,6 +4,7 @@ import { readFileSync, renameSync, watchFile, unwatchFile } from 'node:fs'
 import { mkdir, rm, readFile, writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { check, Notice, parseSkill, scanGit, sourceOf } from './git.js'
+import { UpdateBatch } from './updates.js'
 import { detectProxy } from './proxy.js'
 
 const stale = '列表已改变，请刷新后重试。'
@@ -148,6 +149,57 @@ export class Manager {
     check(scan && Date.now() < scan.until, expired)
     return scan
   }
+  remember(scan) {
+    check(this.pending.size < 4, '已有四份扫描结果，请关闭不需要的预览或等待过期。')
+    const token = randomUUID()
+    this.pending.set(token, {
+      ...scan,
+      revision: this.state.revision,
+      until: Date.now() + 600000,
+      timer: setTimeout(() => this.expire(token), 600000).unref(),
+    })
+    return token
+  }
+
+  async fetchSource(source, signal) {
+    let proxy
+    if (source.url.startsWith('https://')) {
+      proxy = (await this.proxyEnabled()) ? await this.detectProxy({ signal }) : null
+      check(!proxy?.warning, proxy?.warning)
+    }
+    return scanGit(source, signal, undefined, proxy)
+  }
+
+  // One RPC per source keeps progress visible and avoids a long single request.
+  async updates(input, signal) {
+    check(input.revision === this.state.revision, stale)
+    const token = input.token ?? this.remember({ batch: new UpdateBatch(this.state.items, input.name) })
+    const { batch } = this.lookup(token)
+    check(batch && !batch.complete, expired)
+    try {
+      await batch.advance((source) => this.fetchSource(sourceOf(source), signal), signal)
+      signal?.throwIfAborted()
+      this.refresh()
+      this.lookup(token)
+      if (!batch.complete) return { token, more: true, done: batch.done, total: batch.groups.length }
+      return this.describe(token, await this.previewCatalog(signal))
+    } catch (error) {
+      this.expire(token)
+      throw error
+    }
+  }
+
+  candidate(scan, key) {
+    if (scan.batch) {
+      const entry = scan.batch.entries.get(key)
+      check(scan.batch.complete && entry?.item, expired)
+      return entry
+    }
+    const item = scan.items.find((i) => i.path === key)
+    check(item, expired)
+    return { item, objects: scan.objects, source: scan.source, commit: scan.commit }
+  }
+
   async requireCatalog(signal) {
     const names = await this.external(signal)
     if (!names) throw new CatalogUnavailable('DSH 技能目录暂不可用，未安装或更新任何技能。')
@@ -163,7 +215,18 @@ export class Manager {
   }
 
   describe(token, { external, issues }) {
-    const { source, commit, warnings, items } = this.lookup(token)
+    const { batch, source, commit, warnings, items } = this.lookup(token)
+    if (batch) {
+      check(batch.complete, expired)
+      return {
+        token,
+        batch: true,
+        total: batch.groups.length,
+        issues,
+        catalogReady: external !== null,
+        items: batch.describe(external),
+      }
+    }
     return {
       token,
       source,
@@ -221,9 +284,8 @@ export class Manager {
       this.refresh()
       if (input.token) {
         const scan = this.lookup(input.token)
-        const item = scan.items.find((i) => i.path === input.path)
-        check(item, expired)
-        return preview(scan.objects.get(item.files.find((f) => f.path === 'SKILL.md').oid).toString())
+        const { item, objects } = this.candidate(scan, scan.batch ? input.name : input.path)
+        return preview(objects.get(item.files.find((f) => f.path === 'SKILL.md').oid).toString())
       }
       const item = this.state.items.find((i) => i.name === input.name)
       check(item, stale)
@@ -246,27 +308,16 @@ export class Manager {
     try {
       if (action === 'setProxy') return await this.setProxy(input.enabled, signal)
       this.refresh()
+      if (action === 'updates') return await this.updates(input, signal)
       if (action === 'recheck') {
         this.lookup(input.token)
         return this.describe(input.token, await this.previewCatalog(signal))
       }
       if (action === 'scan') {
         check(this.pending.size < 4, '已有四份扫描结果，请关闭不需要的预览或等待过期。')
-        const source = sourceOf(input)
-        let proxy
-        if (source.url.startsWith('https://')) {
-          proxy = (await this.proxyEnabled()) ? await this.detectProxy({ signal }) : null
-          check(!proxy?.warning, proxy?.warning)
-        }
-        const scan = await scanGit(source, signal, undefined, proxy)
+        const scan = await this.fetchSource(sourceOf(input), signal)
         const catalog = await this.previewCatalog(signal)
-        const token = randomUUID()
-        this.pending.set(token, {
-          ...scan,
-          revision: this.state.revision,
-          until: Date.now() + 600000,
-          timer: setTimeout(() => this.expire(token), 600000).unref(),
-        })
+        const token = this.remember(scan)
         return this.describe(token, catalog)
       }
       check(input.revision === this.state.revision, stale)
@@ -292,22 +343,20 @@ export class Manager {
       const old = this.state.items
       let items = [...old]
       const names = new Set()
-      if (action === 'install') {
+      if (action === 'install' || action === 'update') {
         const scan = this.lookup(input.token)
-        check(scan.revision === input.revision, expired)
-        check(
-          Array.isArray(input.paths) && input.paths.length && input.paths.length <= scan.items.length,
-          '请选择要安装的技能。',
-        )
+        const updating = action === 'update'
+        check(scan.revision === input.revision && !!scan.batch === updating, expired)
+        const keys = updating ? input.names : input.paths
+        const max = updating ? scan.batch.entries.size : scan.items.length
+        check(Array.isArray(keys) && keys.length && keys.length <= max, '请选择要安装或更新的技能。')
         const external = await this.requireCatalog(signal)
-        for (const path of input.paths) {
-          const item = scan.items.find((i) => i.path === path)
-          check(item && !names.has(item.name), '请选择有效且名称不重复的技能。')
+        for (const key of keys) {
+          const { item, objects, source, commit } = this.candidate(scan, key)
+          check(!names.has(item.name), '请选择有效且名称不重复的技能。')
           names.add(item.name)
-          check(
-            ['new', 'update'].includes(classify(item, scan.source, old, external)),
-            '技能已安装或与现有技能同名。',
-          )
+          const status = classify(item, source, old, external)
+          check(status === 'update' || (!updating && status === 'new'), '技能已安装或与现有技能同名。')
           const id = randomUUID()
           const dir = this.location(id)
           await mkdir(dirname(dir), { recursive: true })
@@ -317,7 +366,7 @@ export class Manager {
             signal?.throwIfAborted()
             const dest = join(dir, f.path)
             await mkdir(dirname(dest), { recursive: true })
-            await writeFile(dest, scan.objects.get(f.oid), {
+            await writeFile(dest, objects.get(f.oid), {
               flag: 'wx',
               mode: f.mode === '100755' ? 0o700 : 0o600,
             })
@@ -331,8 +380,8 @@ export class Manager {
             id,
             whenToUse,
             enabled: previous?.enabled ?? true,
-            commit: scan.commit,
-            source: scan.source,
+            commit,
+            source,
           })
         }
       } else {

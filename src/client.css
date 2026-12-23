@@ -148,3 +148,14 @@
   overflow-wrap: anywhere;
   min-width: 0;
 }
+.gs-panel .gs-updates .gs-diagnosis {
+  margin: 12px;
+}
+.gs-panel .gs-revisions {
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.gs-panel .gs-revisions code:last-child {
+  color: var(--accent);
+}

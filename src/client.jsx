@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { UpdateReview, updateNames } from './update-review.jsx'
 import { Diagnosis } from './diagnosis.jsx'
 import { useState, useEffect } from 'react'
 import { Button, Input, Switch, Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -80,6 +81,9 @@ function Panel({ connection }) {
   const [form, setForm] = useState(null)
   const [scan, setScan] = useState()
   const [chosen, choose] = useState([])
+  const [progress, setProgress] = useState('')
+  const checking = React.useRef(null)
+  useEffect(() => () => checking.current?.abort(), [])
   const [busy, setBusy] = useState('')
   const [failedAction, setFailedAction] = useState()
   const [error, fail] = useState('')
@@ -134,21 +138,52 @@ function Panel({ connection }) {
     fail('')
     notify('')
   }
+  async function checkSources(payload) {
+    const control = new AbortController()
+    checking.current = control
+    let token
+    setProgress('正在检查更新…')
+    try {
+      while (!control.signal.aborted) {
+        const response = await connection.rpc.call('/git-skills', 'updates', {
+          revision: state.revision,
+          ...payload,
+          token,
+        })
+        if (!response.ok) return response
+        token = response.value.token
+        if (control.signal.aborted) break
+        if (!response.value.more) {
+          token = null
+          return response
+        }
+        setProgress('正在检查更新 · ' + (response.value.done + 1) + ' / ' + response.value.total + ' 个来源')
+      }
+    } finally {
+      checking.current = null
+      if (token) connection.rpc.call('/git-skills', 'discard', { token }).catch(() => {})
+    }
+  }
   async function run(action, payload, done) {
     setBusy(action)
     setFailedAction(action)
     fail('')
     notify('')
     try {
-      const response = await connection.rpc.call('/git-skills', action, {
-        revision: state?.revision,
-        ...payload,
-      })
+      const response =
+        action === 'updates'
+          ? await checkSources(payload)
+          : await connection.rpc.call('/git-skills', action, {
+              revision: state?.revision,
+              ...payload,
+            })
+      if (!response) return
       if (response.ok) await done(response.value)
-      else if (action === 'install' && Array.isArray(response.error?.details?.issues)) {
+      else if (['update', 'install'].includes(action) && Array.isArray(response.error?.details?.issues)) {
         choose([])
         setScan((prev) => ({
           ...prev,
+          retrySelection: payload.names,
           catalogReady: false,
           issues: response.error.details.issues,
           items: prev.items.map((i) => (available(i) ? { ...i, status: 'pending' } : i)),
@@ -184,10 +219,29 @@ function Panel({ connection }) {
       setForm(result.source)
     })
   }
+  const checkUpdates = (name) => {
+    reset(null)
+    checkProxy()
+    return run('updates', { name }, (result) => {
+      if (result.items.every((i) => i.status === 'same')) {
+        connection.rpc.call('/git-skills', 'discard', { token: result.token }).catch(() => {})
+        notify('已检查 ' + result.total + ' 个来源，' + result.items.length + ' 个技能均已是最新。')
+        return
+      }
+      setScan(result)
+      choose(updateNames(result))
+    })
+  }
   const recheck = () =>
     run('recheck', { token: scanToken }, (result) => {
-      setScan(result)
-      choose((paths) => paths.filter((path) => result.items.some((i) => i.path === path && available(i))))
+      if (result.batch) {
+        const availableNames = updateNames(result)
+        setScan(result.catalogReady ? result : { ...result, retrySelection: scan.retrySelection })
+        choose(scan.retrySelection?.filter((name) => availableNames.includes(name)) ?? availableNames)
+      } else {
+        setScan(result)
+        choose((paths) => paths.filter((path) => result.items.some((i) => i.path === path && available(i))))
+      }
       notify(result.catalogReady ? '已完成同名检查。' : '目录仍未就绪，请稍后重试。')
     })
   function save(action, payload, message) {
@@ -195,7 +249,8 @@ function Panel({ connection }) {
       setState(next)
       confirm('')
       show(null)
-      if (action === 'install' || !next.items.length) reset(next.items.length ? null : empty)
+      if (action === 'install' || action === 'update' || !next.items.length)
+        reset(next.items.length ? null : empty)
       notify(message)
     })
   }
@@ -219,7 +274,7 @@ function Panel({ connection }) {
     </label>
   )
   const items = state?.items || []
-  const rows = (scan?.items || items).filter((i) => search(i, query))
+  const rows = scan?.batch ? [] : (scan?.items || items).filter((i) => search(i, query))
   const groups = new Map()
   for (const item of rows) {
     const key = JSON.stringify(item.source)
@@ -336,8 +391,9 @@ function Panel({ connection }) {
             当前配置已安装 {items.length} 个技能，{items.filter((i) => i.enabled).length} 个已启用
           </div>
         </div>
-        {!form && small('刷新', refresh)}
-        {state && !form && small('添加仓库', () => reset(empty), false, 'primary')}
+        {!form && !scan && small('刷新', refresh)}
+        {!form && !scan && !!items.length && small('检查更新', () => checkUpdates(), false, 'outline')}
+        {state && !form && !scan && small('添加仓库', () => reset(empty), false, 'primary')}
       </div>
       <div className="gs-line gs-card gs-proxy">
         <div className="gs-fill">
@@ -371,23 +427,29 @@ function Panel({ connection }) {
       {error && (
         <div className="gs-alert" role="alert">
           {error}{' '}
-          {scan && ['install', 'preview', 'recheck'].includes(failedAction)
-            ? small('重新扫描', () =>
-                run('list', {}, (next) => {
-                  setState(next)
-                  return inspect(scan.source)
-                }),
-              )
-            : failedAction !== 'scan' && small('刷新列表', refresh)}
+          {scan?.batch
+            ? small('刷新列表', refresh)
+            : scan && ['install', 'preview', 'recheck'].includes(failedAction)
+              ? small('重新扫描', () =>
+                  run('list', {}, (next) => {
+                    setState(next)
+                    return inspect(scan.source)
+                  }),
+                )
+              : failedAction !== 'scan' && small('刷新列表', refresh)}
         </div>
       )}
       <div role="status" hidden={!busy && !note}>
         {locked
-          ? busy === 'scan'
-            ? '正在读取 Git 仓库…'
-            : busy === 'recheck'
-              ? '正在核对技能目录…'
-              : '正在处理…'
+          ? busy === 'updates'
+            ? progress
+            : busy === 'update'
+              ? '正在更新 ' + chosen.length + ' 个技能…'
+              : busy === 'scan'
+                ? '正在读取 Git 仓库…'
+                : busy === 'recheck'
+                  ? '正在核对技能目录…'
+                  : '正在处理…'
           : note}
       </div>
       {form && !scan && (
@@ -416,7 +478,31 @@ function Panel({ connection }) {
           </div>
         </form>
       )}
-      {scan && (
+      {scan?.batch && (
+        <UpdateReview
+          scan={scan}
+          chosen={chosen}
+          choose={choose}
+          small={small}
+          locked={locked}
+          back={() => reset(null)}
+          recheck={recheck}
+          detail={detail}
+          preview={(i, open) =>
+            open
+              ? show(null)
+              : run('preview', { token: scan.token, name: i.name }, (text) => show({ key: i.name, text }))
+          }
+          apply={() =>
+            save(
+              'update',
+              { token: scan.token, names: chosen },
+              '已更新 ' + chosen.length + ' 个技能，启停状态已保留。',
+            )
+          }
+        />
+      )}
+      {scan && !scan.batch && (
         <div className="gs-card gs-form">
           <div className="gs-line">
             <Branch />
@@ -450,7 +536,7 @@ function Panel({ connection }) {
           )}
         </div>
       )}
-      {(!form || scan) && (scan?.items || items).length > 3 && (
+      {!scan?.batch && (!form || scan) && (scan?.items || items).length > 3 && (
         <Input
           type="search"
           value={query}
@@ -459,7 +545,7 @@ function Panel({ connection }) {
           placeholder="搜索名称、说明或路径"
         />
       )}
-      {scan && (
+      {scan && !scan.batch && (
         <div className="gs-line gs-actions">
           <Checkbox
             label="全选可用项"
@@ -476,7 +562,7 @@ function Panel({ connection }) {
           {submit()}
         </div>
       )}
-      {scan ? (
+      {scan?.batch ? null : scan ? (
         <div className="gs-card">{rows.map(row)}</div>
       ) : (
         !form &&
@@ -490,7 +576,8 @@ function Panel({ connection }) {
                   <strong>{repoName(source.url)}</strong>
                   <span className="gs-badge">{source.ref}</span>
                   <span className="gs-fill" />
-                  {small('检查更新 / 补装', () => inspect(source), false, 'outline')}
+                  {small('补装技能', () => inspect(source))}
+                  {small('检查此仓库', () => checkUpdates(list[0].name), false, 'outline')}
                 </div>
                 <div className="gs-meta">
                   {source.url}

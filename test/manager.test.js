@@ -539,3 +539,160 @@ test('manifest and lockfile admit supported DSH releases and exclude other prere
   for (const v of ['0.2.2', '0.3.0-alpha.1', '0.3.0-rc.0', '0.3.1-rc.1', '0.4.0-rc.1', '0.4.0'])
     assert(!satisfies(v, engines.dsh), v)
 })
+
+async function checkUpdates(m, name) {
+  let result = await m.run('updates', { revision: m.state.revision, name })
+  while (result.more) result = await m.run('updates', { revision: m.state.revision, token: result.token })
+  return result
+}
+async function installFrom(m, repo, paths) {
+  const { token } = await m.run('scan', { url: repo })
+  return m.run('install', { token, paths, revision: m.state.revision })
+}
+
+test('batch updates group by source, ignore new skills, pin files, and preserve disabled state', async (t) => {
+  const a = fixture(t),
+    b = fixture(t)
+  b.write('skills/a/SKILL.md', b.skill('gamma'))
+  b.commit()
+  const m = new Manager(a.dir)
+  await installPair(m, a.repo)
+  await installFrom(m, b.repo, ['skills/a'])
+  await m.run('toggle', { revision: m.state.revision, name: 'alpha', enabled: false })
+  a.write('skills/a/refs/help.txt', 'pinned')
+  a.write('skills/c/SKILL.md', a.skill('unrequested'))
+  const commit = a.commit()
+  b.write('skills/a/SKILL.md', b.skill('gamma') + ' changed')
+  const second = b.commit()
+  const before = m.state
+  let changes = 0
+  m.invalidate = () => changes++
+  const single = await checkUpdates(m, 'alpha')
+  assert.deepEqual(
+    single.items.map((x) => [x.name, x.status]),
+    [
+      ['alpha', 'update'],
+      ['beta', 'same'],
+    ],
+  )
+  const revision = m.state.revision
+  const part = await m.run('updates', { revision })
+  assert.equal(part.more, true)
+  assert.equal(part.total, 2)
+  await assert.rejects(m.run('update', { revision, token: part.token, names: ['alpha'] }))
+  const { token, items } = await m.run('updates', { revision, token: part.token })
+  assert.deepEqual(
+    items
+      .filter((i) => i.status === 'update')
+      .map((i) => i.name)
+      .sort(),
+    ['alpha', 'gamma'],
+  )
+  assert.deepEqual(m.state, before)
+  rmSync(a.repo, { recursive: true })
+  rmSync(b.repo, { recursive: true })
+  assert.match(await m.run('preview', { token, name: 'gamma' }), /gamma changed/)
+  const update = (names) => m.run('update', { revision, token, names })
+  for (const names of [['alpha', 'alpha'], ['unrequested'], ['beta'], []]) await assert.rejects(update(names))
+  await assert.rejects(m.run('install', { revision, token, paths: ['skills/a'] }))
+  const next = await update(['gamma', 'alpha'])
+  assert.equal(changes, 1)
+  assert.equal(next.items.length, 3)
+  assert.equal(next.items[0].enabled, false)
+  assert.equal(next.items[0].commit, commit)
+  assert.equal(next.items[1].id, before.items[1].id)
+  assert.equal(next.items[2].commit, second)
+  assert.equal(readFileSync(join(m.location(next.items[0].id), 'refs/help.txt'), 'utf8'), 'pinned')
+  assert.deepEqual(
+    (await m.provider.list()).map((x) => x.name),
+    ['beta', 'gamma'],
+  )
+})
+test('batch excludes a moved skill and a failed repository while allowing selective update', async (t) => {
+  const a = fixture(t),
+    b = fixture(t)
+  const m = new Manager(a.dir)
+  await installPair(m, a.repo)
+  b.write('skills/c/SKILL.md', b.skill('gamma'))
+  b.commit()
+  await installFrom(m, b.repo, ['skills/c'])
+  const before = m.state.items
+  a.git('mv', 'skills/b', 'skills/moved')
+  a.write('skills/a/SKILL.md', a.skill('alpha') + ' edited')
+  a.commit()
+  rmSync(b.repo, { recursive: true })
+  const scan = await checkUpdates(m)
+  assert.deepEqual(
+    scan.items.map((i) => i.status),
+    ['update', 'skipped', 'skipped'],
+  )
+  const revision = m.state.revision
+  const update = (names) => m.run('update', { revision, token: scan.token, names })
+  await assert.rejects(update(['alpha', 'beta']))
+  const next = await update(['alpha'])
+  assert.deepEqual(next.items.slice(1), before.slice(1))
+})
+test('batch rechecks without Git, refuses conflicts, and discards stale results', async (t) => {
+  const a = fixture(t)
+  let catalog = new Set()
+  const m = new Manager(a.dir, async () => catalog)
+  await installPair(m, a.repo)
+  for (const k of ['a', 'b']) a.write('skills/' + k + '/ref.txt', 'new')
+  a.commit()
+  catalog = null
+  const batch = await checkUpdates(m)
+  assert.deepEqual(
+    batch.items.map((i) => i.status),
+    ['pending', 'pending'],
+  )
+  const token = batch.token,
+    revision = m.state.revision
+  const apply = () => m.run('update', { revision, token, names: ['alpha', 'beta'] })
+  await assert.rejects(apply(), /目录/)
+  rmSync(a.repo, { recursive: true })
+  catalog = new Set(['beta'])
+  assert.deepEqual(
+    (await m.run('recheck', { token })).items.map((i) => i.status),
+    ['update', 'conflict'],
+  )
+  await assert.rejects(apply(), /同名/)
+  assert.equal(m.state.revision, revision)
+  await new Manager(a.dir).run('toggle', { revision, name: 'alpha', enabled: false })
+  await assert.rejects(apply(), /刷新|过期/)
+})
+
+test('batch rolls back if the final check fails and can retry just one selected skill', async (t) => {
+  const a = fixture(t)
+  const m = new Manager(a.dir)
+  const before = await installPair(m, a.repo)
+  const persisted = m.load()
+  for (const k of ['a', 'b']) a.write('skills/' + k + '/ref.txt', 'new')
+  const commit = a.commit()
+  const { token } = await checkUpdates(m)
+  const update = (names) => m.run('update', { revision: before.revision, token, names })
+  let calls = 0
+  m.external = async () => (++calls === 2 ? null : new Set())
+  await assert.rejects(update(['alpha', 'beta']), /目录/)
+  assert.equal(calls, 2)
+  assert.deepEqual(m.load(), persisted)
+  assert.deepEqual(readdirSync(join(a.dir, 'snapshots')).sort(), before.items.map((i) => i.id).sort())
+  const next = await update(['beta'])
+  assert.deepEqual(next.items[0], before.items[0])
+  assert.equal(next.items[1].commit, commit)
+})
+
+test('more than four sources share one preview, released on discard', async (t) => {
+  const m = new Manager(fixture(t).dir)
+  for (let n = 1; n <= 5; n++) {
+    const f = fixture(t)
+    f.write('skills/a/SKILL.md', f.skill('skill-' + n))
+    f.commit()
+    await installFrom(m, f.repo, ['skills/a'])
+  }
+  const scan = await checkUpdates(m)
+  assert.equal(scan.total, 5)
+  assert.equal(m.pending.size, 1)
+  assert.equal(scan.items.filter((i) => i.status === 'same').length, 5)
+  await m.run('discard', { token: scan.token })
+  assert.equal(m.pending.size, 0)
+})
