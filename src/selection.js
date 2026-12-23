@@ -20,3 +20,10 @@ export function updateNames(result) {
 export function enabledUpdateNames(result) {
   return result.items.filter((i) => i.status === 'update' && i.enabled === true).map((i) => i.name)
 }
+
+export const noEnabledUpdates = '没有已启用的技能可更新'
+
+export function enabledUpdateChoice(result) {
+  const names = enabledUpdateNames(result)
+  return { names, notice: names.length ? '' : noEnabledUpdates }
+}

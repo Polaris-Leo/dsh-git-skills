@@ -1,6 +1,13 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { enabledUpdateNames, filterSkills, splitSelection, updateNames } from '../src/selection.js'
+import {
+  enabledUpdateChoice,
+  enabledUpdateNames,
+  filterSkills,
+  noEnabledUpdates,
+  splitSelection,
+  updateNames,
+} from '../src/selection.js'
 
 const item = (name, extra = {}) => ({
   name,
@@ -126,4 +133,37 @@ test('enabled update choices preserve the batch order and ignore non-update stat
   }
   assert.deepEqual(enabledUpdateNames(scan), ['gamma', 'beta'])
   assert.deepEqual(updateNames(scan), ['gamma', 'alpha', 'beta'])
+})
+
+test('enabled-only choice clears selection and reports when only disabled skills can update', () => {
+  const scan = {
+    items: [
+      { name: 'enabled-same', status: 'same', enabled: true },
+      { name: 'disabled-update', status: 'update', enabled: false },
+      { name: 'disabled-update-2', status: 'update', enabled: false },
+      { name: 'disabled-same', status: 'same', enabled: false },
+    ],
+  }
+  const snapshot = structuredClone(scan)
+  assert.deepEqual(updateNames(scan), ['disabled-update', 'disabled-update-2'])
+  assert.deepEqual(enabledUpdateChoice(scan), { names: [], notice: noEnabledUpdates })
+  assert.equal(noEnabledUpdates, '没有已启用的技能可更新')
+  assert.deepEqual(scan, snapshot, 'scan items are not mutated')
+})
+
+test('enabled-only choice keeps mixed updates limited to enabled skills without a notice', () => {
+  const scan = {
+    items: [
+      { name: 'enabled-update', status: 'update', enabled: true },
+      { name: 'disabled-update', status: 'update', enabled: false },
+      { name: 'enabled-update-2', status: 'update', enabled: true },
+      { name: 'enabled-same', status: 'same', enabled: true },
+    ],
+  }
+  const snapshot = structuredClone(scan)
+  assert.deepEqual(enabledUpdateChoice(scan), {
+    names: ['enabled-update', 'enabled-update-2'],
+    notice: '',
+  })
+  assert.deepEqual(scan, snapshot, 'scan items are not mutated')
 })
