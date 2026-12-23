@@ -1,7 +1,15 @@
 import { test } from 'node:test'
 import { satisfies } from 'semver'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
+import {
+  mkdtempSync,
+  readdirSync,
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -210,9 +218,10 @@ test('failures use the DSH connection envelope and preserve the actionable error
   assert.doesNotMatch(JSON.stringify(invalid), /secret|password/)
 })
 
-test('only committed changes invalidate both host and existing session catalogs', async (t) => {
+async function host(t, snapshot = async () => ({ complete: true, skills: [] })) {
   const { apply } = await import('../src/index.js')
-  const { repo, dir } = fixture(t)
+  const files = fixture(t)
+  const { dir } = files
   const events = []
   const lifetime = new AbortController()
   let request
@@ -220,7 +229,7 @@ test('only committed changes invalidate both host and existing session catalogs'
     profileContext: { dir },
     on: () => {},
     skills: {
-      snapshot: async () => ({ complete: true, skills: [] }),
+      snapshot,
       registerProvider: (create) =>
         create({ invalidate: () => events.push('host'), signal: lifetime.signal }),
     },
@@ -237,8 +246,85 @@ test('only committed changes invalidate both host and existing session catalogs'
     }),
   }
   apply(ctx)
-  const call = async (action, input = {}) =>
-    (await request(action, input, lifetime.signal, { principal: { kind: 'owner' } })).value
+  t.after(() => lifetime.abort())
+  const rpc = (action, input = {}, signal = lifetime.signal) =>
+    request(action, input, signal, { principal: { kind: 'owner' } })
+  const call = async (...args) => (await rpc(...args)).value
+  return { ...files, call, rpc, events }
+}
+
+test('an incomplete catalog keeps the pinned preview and rechecks without another Git fetch', async (t) => {
+  let complete = false
+  let reads = 0
+  const { repo, first, skill, rpc, call, events } = await host(t, async () => {
+    reads++
+    return { complete, skills: [{ name: 'beta', provider: 'other' }] }
+  })
+  const scan = await call('scan', { url: repo })
+  assert.equal(scan.catalogReady, false)
+  assert.equal(reads, 3)
+  assert.deepEqual(
+    scan.items.map((i) => i.status),
+    ['pending', 'pending'],
+  )
+  const { token } = scan
+  const install = (paths) => rpc('install', { token, paths, revision: 'initial' })
+  rmSync(repo, { recursive: true })
+  assert.equal(await call('preview', { token, path: 'skills/a' }), skill('alpha'))
+  assert.match((await install(['skills/a'])).error.message, /目录/)
+  assert.deepEqual(events, [])
+  assert.deepEqual((await call('list')).items, [])
+  complete = true
+  const checked = await call('recheck', { token })
+  assert.equal(checked.token, token)
+  assert.equal(checked.catalogReady, true)
+  assert.deepEqual(
+    checked.items.map((i) => i.status),
+    ['new', 'conflict'],
+  )
+  assert.match((await install(['skills/a', 'skills/b'])).error.message, /同名/)
+  assert.equal((await install(['skills/a'])).value.items[0].commit, first)
+  assert.match((await rpc('recheck', { token })).error.message, /过期/)
+})
+
+test('catalog retries recover from a temporary failure and fail closed if the final snapshot fails', async (t) => {
+  let reads = 0
+  const { repo, call, rpc, events, dir } = await host(t, async () => {
+    reads++
+    if (reads === 1 || reads >= 5) throw Error('private-host-detail')
+    return { complete: reads !== 2, skills: [] }
+  })
+  const scan = await call('scan', { url: repo })
+  assert.equal(scan.catalogReady, true)
+  assert.equal(reads, 3)
+  const result = await rpc('install', {
+    token: scan.token,
+    revision: 'initial',
+    paths: ['skills/a', 'skills/b'],
+  })
+  assert.match(result.error.message, /目录/)
+  assert.doesNotMatch(JSON.stringify(result), /private-host-detail/)
+  assert.equal(reads, 7)
+  assert.deepEqual(events, [])
+  assert.deepEqual((await call('list')).items, [])
+  assert.deepEqual(readdirSync(join(dir, 'git-skills', 'snapshots')), [])
+  assert.equal((await call('recheck', { token: scan.token })).catalogReady, false)
+})
+
+test('cancelled catalog lookups do not retry or return a usable scan', async (t) => {
+  const controller = new AbortController()
+  let calls = 0
+  const { repo, rpc } = await host(t, async () => {
+    calls++
+    controller.abort()
+    return { complete: false, skills: [] }
+  })
+  assert.equal((await rpc('scan', { url: repo }, controller.signal)).ok, false)
+  assert.equal(calls, 1)
+})
+
+test('only committed changes invalidate both host and existing session catalogs', async (t) => {
+  const { repo, call, events } = await host(t)
   let state = await call('list')
   const { token } = await call('scan', { url: repo })
   await call('install', { token, paths: ['skills/a'], revision: 'stale' })
@@ -252,7 +338,6 @@ test('only committed changes invalidate both host and existing session catalogs'
     state = await call(op, { ...args, name: 'alpha', revision: state.revision })
     assert.deepEqual(events.splice(0), ['host', 'plugin-manager/changed'])
   }
-  lifetime.abort()
 })
 
 async function installPair(m, repo) {

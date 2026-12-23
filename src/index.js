@@ -1,13 +1,27 @@
 import { join } from 'node:path'
-import { check } from './git.js'
+import { setTimeout as delay } from 'node:timers/promises'
 import { Manager, endpoint } from './manager.js'
 
 export const inject = ['profileContext', 'skills']
 export function apply(ctx) {
-  const manager = new Manager(join(ctx.profileContext.dir, 'git-skills'), async () => {
-    const { skills, complete } = await ctx.skills.snapshot()
-    check(complete, '技能目录尚未加载完整，请稍后重新扫描。')
-    return new Set(skills.filter((s) => s.provider !== manager.provider.name).map((s) => s.name))
+  const manager = new Manager(join(ctx.profileContext.dir, 'git-skills'), async (signal) => {
+    // A partial snapshot cannot rule out a collision. Retry only discovery, never the Git fetch.
+    const timeout = AbortSignal.timeout(3000)
+    const stop = signal ? AbortSignal.any([signal, timeout]) : timeout
+    for (const wait of [0, 150, 450]) {
+      try {
+        if (wait) await delay(wait, undefined, { signal: stop })
+        stop.throwIfAborted()
+        const { skills, complete } = await ctx.skills.snapshot({ signal: stop })
+        stop.throwIfAborted()
+        if (complete === true)
+          return new Set(skills.filter((s) => s.provider !== manager.provider.name).map((s) => s.name))
+      } catch {
+        signal?.throwIfAborted()
+        if (timeout.aborted) break
+      }
+    }
+    return null
   })
   ctx.on('skills/change', () => {
     manager.registryVersion++
