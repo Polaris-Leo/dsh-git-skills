@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { Diagnosis } from './diagnosis.jsx'
 import { useState, useEffect } from 'react'
 import { Button, Input, Switch, Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
 
@@ -144,7 +145,16 @@ function Panel({ connection }) {
         ...payload,
       })
       if (response.ok) await done(response.value)
-      else fail(response.error?.message || '请求未完成，请检查插件是否已启用。')
+      else if (action === 'install' && Array.isArray(response.error?.details?.issues)) {
+        choose([])
+        setScan((prev) => ({
+          ...prev,
+          catalogReady: false,
+          issues: response.error.details.issues,
+          items: prev.items.map((i) => (available(i) ? { ...i, status: 'pending' } : i)),
+        }))
+        notify(response.error.message)
+      } else fail(response.error?.message || '请求未完成，请检查插件是否已启用。')
     } catch (e) {
       const status = String(e?.message).match(/HTTP (\d{3})/)
       fail(
@@ -425,13 +435,7 @@ function Panel({ connection }) {
             SKILL.md。请在源仓库核对该提交的脚本和依赖，只安装信任的内容。
           </div>
           {scan.catalogReady === false && (
-            <div className="gs-line">
-              <div className="gs-fill gs-alert">
-                仓库已读取。DSH
-                技能目录加载不完整，暂时只能预览。请检查技能源的读取权限或目录监听错误，再核对同名技能。
-              </div>
-              {small('重新核对', recheck, false, 'outline')}
-            </div>
+            <Diagnosis issues={scan.issues} retry={small('重新核对', recheck, false, 'outline')} />
           )}
           {new Set(scan.items.map((i) => i.name)).size < scan.items.length && (
             <div className="gs-meta">同名技能只选一个，选择另一项将替换之前的选择。</div>

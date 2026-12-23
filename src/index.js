@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Manager, endpoint } from './manager.js'
+import { diagnoseCatalog } from './diagnostics.js'
 
 export const inject = ['profileContext', 'skills']
 export function apply(ctx) {
@@ -23,6 +24,7 @@ export function apply(ctx) {
     }
     return null
   })
+  manager.diagnose = (signal) => diagnoseCatalog(ctx, signal)
   ctx.on('skills/change', () => {
     manager.registryVersion++
   })
