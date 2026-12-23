@@ -1,0 +1,96 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { filterSkills, splitSelection } from '../src/selection.js'
+
+const item = (name, extra = {}) => ({
+  name,
+  path: 'skills/' + name,
+  description: name + ' fixture',
+  ...extra,
+})
+const items = [
+  item('alpha-skill'),
+  item('apricot-skill'),
+  item('banana-skill'),
+  item('blueberry-skill'),
+  item('cherry-skill'),
+  item('date-skill'),
+]
+const paths = (...names) => names.map((name) => 'skills/' + name)
+
+test('filter matches name, description, path and source URL without case or outer whitespace sensitivity', () => {
+  const special = [
+    item('alpha-skill'),
+    item('plain-skill', { description: 'Unique Description Token' }),
+    item('ref-skill', { path: 'skills/ref-skill/references/guide.md' }),
+    item('source-skill', { source: { url: 'https://git.example.invalid/Owner/Repo.git' } }),
+  ]
+  assert.deepEqual(filterSkills(special, '  ALPHA '), [special[0]])
+  assert.deepEqual(filterSkills(special, 'description token'), [special[1]])
+  assert.deepEqual(filterSkills(special, 'REFERENCES'), [special[2]])
+  assert.deepEqual(filterSkills(special, 'owner/repo'), [special[3]])
+  assert.deepEqual(filterSkills(special, ''), special)
+  assert.deepEqual(filterSkills(special, '   '), special)
+  assert.deepEqual(filterSkills(special, 'missing'), [])
+})
+
+test('split reports chosen paths hidden by the current query and keeps visible choices in order', () => {
+  const chosen = paths('alpha-skill', 'banana-skill', 'blueberry-skill', 'cherry-skill')
+  const snapshot = [...chosen]
+  const visible = filterSkills(items, 'a')
+  assert.deepEqual(
+    visible.map((i) => i.name),
+    ['alpha-skill', 'apricot-skill', 'banana-skill', 'date-skill'],
+  )
+  const result = splitSelection(chosen, visible)
+  assert.deepEqual(result.visible, paths('alpha-skill', 'banana-skill'))
+  assert.deepEqual(result.hidden, paths('blueberry-skill', 'cherry-skill'))
+  assert.deepEqual(chosen, snapshot, 'input selection is not mutated')
+  assert.deepEqual(splitSelection(result.visible, visible), { visible: result.visible, hidden: [] })
+})
+
+test('nothing is hidden without a filter or when every chosen item matches', () => {
+  const chosen = paths('alpha-skill', 'banana-skill')
+  assert.deepEqual(splitSelection(chosen, filterSkills(items, '')), { visible: chosen, hidden: [] })
+  assert.deepEqual(splitSelection(chosen, filterSkills(items, 'a')), { visible: chosen, hidden: [] })
+  const one = paths('blueberry-skill')
+  assert.deepEqual(splitSelection(one, filterSkills(items, 'BLUEBERRY')), { visible: one, hidden: [] })
+  assert.deepEqual(splitSelection([], items), { visible: [], hidden: [] })
+})
+
+test('all chosen items can be hidden, including by a query without any matches', () => {
+  const chosen = paths('alpha-skill', 'banana-skill')
+  assert.deepEqual(splitSelection(chosen, filterSkills(items, 'zzz')), { visible: [], hidden: chosen })
+  assert.deepEqual(splitSelection(chosen, filterSkills(items, 'blueberry')), {
+    visible: [],
+    hidden: chosen,
+  })
+})
+
+test('unselected matches are not reported and same-name visible items do not stand in for hidden choices', () => {
+  const twin = item('blueberry-skill', { path: 'other/blueberry-skill' })
+  const withTwin = [...items, twin]
+  const chosen = paths('alpha-skill', 'blueberry-skill')
+  const visible = filterSkills(withTwin, 'blueberry')
+  assert.deepEqual(
+    visible.map((i) => i.path),
+    ['skills/blueberry-skill', 'other/blueberry-skill'],
+  )
+  assert.deepEqual(splitSelection(chosen, visible), {
+    visible: paths('blueberry-skill'),
+    hidden: paths('alpha-skill'),
+  })
+  const twinOnly = filterSkills(withTwin, 'other/')
+  assert.deepEqual(
+    twinOnly.map((i) => i.path),
+    ['other/blueberry-skill'],
+  )
+  assert.deepEqual(splitSelection(paths('blueberry-skill'), twinOnly), {
+    visible: [],
+    hidden: paths('blueberry-skill'),
+  })
+  assert.deepEqual(splitSelection(paths('gone-skill'), items), {
+    visible: [],
+    hidden: paths('gone-skill'),
+  })
+})

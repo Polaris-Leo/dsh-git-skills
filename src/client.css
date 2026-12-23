@@ -83,6 +83,9 @@
   color: var(--dsw-alias-label-tertiary);
   margin-top: 4px;
 }
+.gs-panel .gs-hidden-count {
+  color: var(--dsw-alias-state-warn-primary);
+}
 .gs-panel .gs-desc {
   margin-top: 4px;
   color: var(--dsw-alias-label-secondary);

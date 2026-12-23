@@ -2,6 +2,7 @@ import * as React from 'react'
 import { FeatureControls } from './feature-controls.jsx'
 import { UpdateReview, updateNames } from './update-review.jsx'
 import { Diagnosis } from './diagnosis.jsx'
+import { filterSkills, splitSelection } from './selection.js'
 import { useState, useEffect } from 'react'
 import { Button, Input, Switch, Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
 
@@ -54,8 +55,6 @@ const repoName = (url) =>
     .split(/[/:\\]/)
     .pop()
     .replace(/\.git$/, '')
-const search = (i, q) =>
-  [i.name, i.description, i.path, i.source?.url].join(' ').toLowerCase().includes(q.trim().toLowerCase())
 
 function Branch() {
   return (
@@ -275,7 +274,7 @@ function Panel({ connection }) {
     </label>
   )
   const items = state?.items || []
-  const rows = scan?.batch ? [] : (scan?.items || items).filter((i) => search(i, query))
+  const rows = scan?.batch ? [] : filterSkills(scan?.items || items, query)
   const groups = new Map()
   for (const item of rows) {
     const key = JSON.stringify(item.source)
@@ -289,6 +288,7 @@ function Panel({ connection }) {
     if (choices.get(item.name) === item.path) pickable.push(item.path)
   }
   const selected = pickable.filter((p) => chosen.includes(p))
+  const hidden = scan && !scan.batch ? splitSelection(chosen, rows).hidden : []
   const updates = scan?.items.filter((i) => i.status === 'update').length
   const submit = () => {
     const n = scan.items.filter((i) => chosen.includes(i.path) && i.status === 'update').length
@@ -560,7 +560,12 @@ function Panel({ connection }) {
               )
             }
           />
-          <div className="gs-fill gs-meta">已选 {chosen.length} 个</div>
+          <div className="gs-fill gs-meta">
+            已选 {chosen.length} 个
+            {!!hidden.length && <span className="gs-hidden-count"> · {hidden.length} 个被筛选隐藏</span>}
+          </div>
+          {!!hidden.length &&
+            small('取消隐藏项选择', () => choose((paths) => splitSelection(paths, rows).visible))}
           {submit()}
         </div>
       )}
