@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { filterSkills, splitSelection } from '../src/selection.js'
+import { enabledUpdateNames, filterSkills, splitSelection, updateNames } from '../src/selection.js'
 
 const item = (name, extra = {}) => ({
   name,
@@ -93,4 +93,37 @@ test('unselected matches are not reported and same-name visible items do not sta
     visible: [],
     hidden: paths('gone-skill'),
   })
+})
+
+test('update choices include only updatable skills and enabled choices exclude disabled ones', () => {
+  const scan = {
+    items: [
+      { name: 'enabled-update', status: 'update', enabled: true },
+      { name: 'disabled-update', status: 'update', enabled: false },
+      { name: 'enabled-same', status: 'same', enabled: true },
+      { name: 'disabled-same', status: 'same', enabled: false },
+      { name: 'enabled-conflict', status: 'conflict', enabled: true },
+      { name: 'disabled-skipped', status: 'skipped', enabled: false },
+      { name: 'enabled-pending', status: 'pending', enabled: true },
+      { name: 'missing-enabled', status: 'update' },
+    ],
+  }
+  const snapshot = structuredClone(scan)
+  assert.deepEqual(updateNames(scan), ['enabled-update', 'disabled-update', 'missing-enabled'])
+  assert.deepEqual(enabledUpdateNames(scan), ['enabled-update'])
+  assert.deepEqual(scan, snapshot, 'scan items are not mutated')
+  assert.deepEqual(enabledUpdateNames({ items: [] }), [])
+})
+
+test('enabled update choices preserve the batch order and ignore non-update states', () => {
+  const scan = {
+    items: [
+      { name: 'gamma', status: 'update', enabled: true },
+      { name: 'alpha', status: 'update', enabled: false },
+      { name: 'beta', status: 'update', enabled: true },
+      { name: 'same', status: 'same', enabled: true },
+    ],
+  }
+  assert.deepEqual(enabledUpdateNames(scan), ['gamma', 'beta'])
+  assert.deepEqual(updateNames(scan), ['gamma', 'alpha', 'beta'])
 })

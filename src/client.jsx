@@ -1,8 +1,8 @@
 import * as React from 'react'
 import { FeatureControls } from './feature-controls.jsx'
-import { UpdateReview, updateNames } from './update-review.jsx'
+import { UpdateReview } from './update-review.jsx'
 import { Diagnosis } from './diagnosis.jsx'
-import { filterSkills, splitSelection } from './selection.js'
+import { filterSkills, splitSelection, updateNames } from './selection.js'
 import { useState, useEffect } from 'react'
 import { Button, Input, Switch, Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
 
