@@ -4,6 +4,7 @@ import { readFileSync, renameSync, watchFile, unwatchFile } from 'node:fs'
 import { mkdir, rm, readFile, writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { check, Notice, parseSkill, scanGit, sourceOf } from './git.js'
+import { features, setFeature, carryFeatures, clearFeatures } from './features.js'
 import { UpdateBatch } from './updates.js'
 import { detectProxy } from './proxy.js'
 
@@ -270,11 +271,18 @@ export class Manager {
     return this.proxyStatus(signal)
   }
 
+  list() {
+    return {
+      revision: this.state.revision,
+      items: this.state.items.map((item) => ({ ...item, ...features(this.dir, item) })),
+    }
+  }
+
   async run(action, input = {}, signal) {
     if (action === 'proxyStatus') return this.proxyStatus(signal)
     if (action === 'list') {
       this.refresh()
-      return this.state
+      return this.list()
     }
     if (action === 'discard') {
       this.expire(input.token)
@@ -321,7 +329,19 @@ export class Manager {
         return this.describe(token, catalog)
       }
       check(input.revision === this.state.revision, stale)
-      return await this.change(action, input, signal)
+      if (action === 'setFeature') {
+        const lock = this.lock()
+        try {
+          const current = this.load()
+          const item = current.items.find((i) => i.id === input.id && i.name === input.name)
+          check(current.revision === input.revision && item, stale)
+          signal?.throwIfAborted()
+          setFeature(this.dir, item, input)
+        } finally {
+          lock.close()
+        }
+      } else await this.change(action, input, signal)
+      return this.list()
     } catch (error) {
       // Only diagnose after change() rolls back staging and releases its write lock.
       if (error instanceof CatalogUnavailable) error.issues = await this.diagnose(signal)
@@ -361,7 +381,7 @@ export class Manager {
           const dir = this.location(id)
           await mkdir(dirname(dir), { recursive: true })
           await mkdir(dir)
-          created.push(dir)
+          created.push({ dir, id })
           for (const f of item.files) {
             signal?.throwIfAborted()
             const dest = join(dir, f.path)
@@ -373,6 +393,7 @@ export class Manager {
           }
           const { files, ...summary } = item
           const previous = old.find((i) => i.name === item.name)
+          if (previous) carryFeatures(this.dir, previous, { id })
           const { whenToUse } = parseSkill(await readFile(join(dir, 'SKILL.md'), 'utf8'))
           items = items.filter((i) => i.name !== item.name)
           items.push({
@@ -411,15 +432,19 @@ export class Manager {
       this.clearScans()
       this.invalidate?.()
       for (const i of old) {
-        if (!items.some((row) => row.id === i.id))
-          await rm(this.location(i.id), { recursive: true, force: true }).catch(() => {})
+        if (items.some((row) => row.id === i.id)) continue
+        clearFeatures(this.dir, i.id)
+        await rm(this.location(i.id), { recursive: true, force: true }).catch(() => {})
       }
       return next
     } finally {
       if (!committed)
         await Promise.allSettled([
           rm(temp, { force: true }),
-          ...created.map((dir) => rm(dir, { recursive: true, force: true })),
+          ...created.map(({ dir, id }) => {
+            clearFeatures(this.dir, id)
+            return rm(dir, { recursive: true, force: true })
+          }),
         ])
       lock.close()
     }

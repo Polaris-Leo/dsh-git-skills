@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { FeatureControls } from './feature-controls.jsx'
 import { UpdateReview, updateNames } from './update-review.jsx'
 import { Diagnosis } from './diagnosis.jsx'
 import { useState, useEffect } from 'react'
@@ -356,6 +357,7 @@ function Panel({ connection }) {
           {!i.invocation.modelInvocable && ' · 禁止模型调用'}
           {!i.invocation.userInvocable && ' · 禁止用户调用'}
         </div>
+        {!scan && <FeatureControls item={i} locked={locked} save={save} />}
         {opened && (
           <>
             <pre tabIndex="0">{detail.text}</pre>
