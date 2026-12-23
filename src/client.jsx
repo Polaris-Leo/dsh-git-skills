@@ -2,7 +2,7 @@ import * as React from 'react'
 import { FeatureControls } from './feature-controls.jsx'
 import { UpdateReview } from './update-review.jsx'
 import { Diagnosis } from './diagnosis.jsx'
-import { filterSkills, splitSelection, updateNames } from './selection.js'
+import { filterSkills, splitSelection, updateNames, visibleRemoval } from './selection.js'
 import { useState, useEffect } from 'react'
 import { Button, Input, Switch, Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
 
@@ -308,10 +308,11 @@ function Panel({ connection }) {
   function row(i) {
     const key = scan ? i.path : i.name
     const opened = detail?.key === key
-    const view = () =>
-      opened
-        ? show(null)
-        : run('preview', { name: i.name, path: i.path, token: scan?.token }, (text) => show({ key, text }))
+    const view = () => {
+      confirm('')
+      if (opened) show(null)
+      else run('preview', { name: i.name, path: i.path, token: scan?.token }, (text) => show({ key, text }))
+    }
     return (
       <div className="gs-row" key={key}>
         <div className="gs-line">
@@ -542,7 +543,11 @@ function Panel({ connection }) {
         <Input
           type="search"
           value={query}
-          onChange={(e) => filter(e.target.value)}
+          onChange={(e) => {
+            const value = e.target.value
+            filter(value)
+            confirm((pending) => visibleRemoval(pending, items, value))
+          }}
           aria-label="筛选技能"
           placeholder="搜索名称、说明或路径"
         />

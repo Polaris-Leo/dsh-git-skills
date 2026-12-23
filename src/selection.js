@@ -13,6 +13,10 @@ export function splitSelection(chosen, visible) {
   }
 }
 
+export function visibleRemoval(pending, items, query) {
+  return pending && filterSkills(items, query).some((i) => i.name === pending) ? pending : ''
+}
+
 export function updateNames(result) {
   return result.items.filter((i) => i.status === 'update').map((i) => i.name)
 }
