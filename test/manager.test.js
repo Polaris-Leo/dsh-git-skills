@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { Manager, endpoint } from '../src/manager.js'
 import { sourceOf, scanGit } from '../src/git.js'
+import { enabledUpdateNames } from '../src/selection.js'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'git skills-'))
@@ -631,6 +632,39 @@ test('batch excludes a moved skill and a failed repository while allowing select
   await assert.rejects(update(['alpha', 'beta']))
   const next = await update(['alpha'])
   assert.deepEqual(next.items.slice(1), before.slice(1))
+})
+
+test('enabled-only update choices update enabled skills and keep disabled versions and states', async (t) => {
+  const a = fixture(t),
+    b = fixture(t)
+  b.write('skills/a/SKILL.md', b.skill('gamma'))
+  b.commit()
+  const m = new Manager(a.dir)
+  await installPair(m, a.repo)
+  await installFrom(m, b.repo, ['skills/a'])
+  await m.run('toggle', { revision: m.state.revision, name: 'alpha', enabled: false })
+  const before = m.state.items
+  a.write('skills/a/refs/help.txt', 'enabled-only')
+  a.commit()
+  b.write('skills/a/SKILL.md', b.skill('gamma') + ' enabled-only')
+  const nextCommit = b.commit()
+  const scan = await checkUpdates(m)
+  const names = enabledUpdateNames(scan)
+  assert.deepEqual(names, ['gamma'])
+  const next = await m.run('update', { revision: m.state.revision, token: scan.token, names })
+  assert.deepEqual(
+    next.items.map((i) => [i.name, i.enabled]),
+    [
+      ['alpha', false],
+      ['beta', true],
+      ['gamma', true],
+    ],
+  )
+  assert.deepEqual(next.items[0], before[0])
+  assert.deepEqual(next.items[1], before[1])
+  assert.equal(next.items[2].commit, nextCommit)
+  assert.equal(readFileSync(join(m.location(next.items[0].id), 'refs/help.txt'), 'utf8'), 'one')
+  assert.match(readFileSync(join(m.location(next.items[2].id), 'SKILL.md'), 'utf8'), /enabled-only/)
 })
 test('batch rechecks without Git, refuses conflicts, and discards stale results', async (t) => {
   const a = fixture(t)

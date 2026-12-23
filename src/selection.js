@@ -12,3 +12,11 @@ export function splitSelection(chosen, visible) {
     hidden: chosen.filter((p) => !shown.has(p)),
   }
 }
+
+export function updateNames(result) {
+  return result.items.filter((i) => i.status === 'update').map((i) => i.name)
+}
+
+export function enabledUpdateNames(result) {
+  return result.items.filter((i) => i.status === 'update' && i.enabled === true).map((i) => i.name)
+}

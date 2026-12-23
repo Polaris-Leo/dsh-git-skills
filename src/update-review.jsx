@@ -1,11 +1,11 @@
 import * as React from 'react'
 import { Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
 import { Diagnosis } from './diagnosis.jsx'
-
-export const updateNames = (result) => result.items.filter((i) => i.status === 'update').map((i) => i.name)
+import { updateNames, enabledUpdateNames } from './selection.js'
 
 export function UpdateReview({ scan, chosen, choose, small, locked, back, recheck, apply, detail, preview }) {
   const options = updateNames(scan)
+  const enabledOptions = enabledUpdateNames(scan)
   const current = scan.items.filter((i) => i.status === 'same').length
   const blocked = scan.items.length - current - options.length
   const all = options.length > 0 && chosen.length === options.length
@@ -36,6 +36,7 @@ export function UpdateReview({ scan, chosen, choose, small, locked, back, rechec
               indeterminate={!!chosen.length && !all}
               onChange={(on) => choose(on ? options : [])}
             />
+            {small('只选已启用', () => choose(enabledOptions), !enabledOptions.length)}
             <span className="gs-fill">
               已选 {chosen.length} / {options.length}
             </span>
