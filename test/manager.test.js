@@ -250,7 +250,7 @@ async function host(t, snapshot = async () => ({ complete: true, skills: [] })) 
   const rpc = (action, input = {}, signal = lifetime.signal) =>
     request(action, input, signal, { principal: { kind: 'owner' } })
   const call = async (...args) => (await rpc(...args)).value
-  return { ...files, call, rpc, events }
+  return { ...files, call, rpc, events, ctx }
 }
 
 test('an incomplete catalog keeps the pinned preview and rechecks without another Git fetch', async (t) => {
@@ -309,6 +309,34 @@ test('catalog retries recover from a temporary failure and fail closed if the fi
   assert.deepEqual((await call('list')).items, [])
   assert.deepEqual(readdirSync(join(dir, 'git-skills', 'snapshots')), [])
   assert.equal((await call('recheck', { token: scan.token })).catalogReady, false)
+})
+
+test('scan, recheck and blocked writes report only current failing providers', async (t) => {
+  let ready = false
+  const { repo, ctx, rpc, call, events } = await host(t, async () => ({ complete: ready, skills: [] }))
+  let probes = 0
+  const provider = {
+    name: 'windows-addon',
+    list() {
+      probes++
+      throw Object.assign(new Error('private-host-detail'), { code: 'EPERM' })
+    },
+  }
+  ctx.skills.layers = { global: { providers: new Map([[provider.name, { provider }]]) } }
+  const scan = await call('scan', { url: repo })
+  assert.deepEqual(scan.issues, [{ source: provider.name, kind: 'error', code: 'EPERM' }])
+  assert.equal(probes, 1)
+  ready = true
+  const checked = await call('recheck', { token: scan.token })
+  assert.deepEqual(checked.issues, [])
+  assert.equal(probes, 1)
+  ready = false
+  const result = await rpc('install', { token: scan.token, paths: ['skills/a'], revision: 'initial' })
+  assert.equal(result.ok, false)
+  assert.deepEqual(result.error.details.issues, scan.issues)
+  assert.doesNotMatch(JSON.stringify(result), /private-host-detail/)
+  assert.deepEqual(events, [])
+  assert.deepEqual((await call('list')).items, [])
 })
 
 test('cancelled catalog lookups do not retry or return a usable scan', async (t) => {

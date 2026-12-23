@@ -131,3 +131,20 @@
     flex-basis: 100%;
   }
 }
+.gs-panel .gs-diagnosis {
+  padding: 12px 14px;
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 6%, transparent);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 32%, transparent);
+  border-radius: 10px;
+}
+.gs-panel .gs-issue {
+  display: grid;
+  gap: 4px;
+  margin: 10px 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.gs-panel .gs-issue code {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}

@@ -9,6 +9,7 @@ import { detectProxy } from './proxy.js'
 const stale = '列表已改变，请刷新后重试。'
 const expired = '扫描已过期，请重新扫描。'
 const provider = 'git-skills'
+class CatalogUnavailable extends Notice {}
 const preview = (raw) => (raw.length > 65536 ? raw.slice(0, 65536) + '\n…（已截断）' : raw)
 
 function classify(item, source, installed, external) {
@@ -25,6 +26,7 @@ export class Manager {
   pending = new Map()
   registryVersion = 0
   detectProxy = detectProxy
+  diagnose = async () => []
   warn = (message) => console.warn(message)
 
   constructor(dir, external = async () => new Set()) {
@@ -148,17 +150,26 @@ export class Manager {
   }
   async requireCatalog(signal) {
     const names = await this.external(signal)
-    check(names, 'DSH 技能目录暂不可用，无法确认是否重名，未写入任何技能。请检查技能源的读取权限后重试。')
+    if (!names) throw new CatalogUnavailable('DSH 技能目录暂不可用，未安装或更新任何技能。')
     return names
   }
 
-  describe(token, external) {
+  async previewCatalog(signal) {
+    const external = await this.external(signal)
+    const issues = external ? [] : await this.diagnose(signal)
+    signal?.throwIfAborted()
+    this.refresh()
+    return { external, issues }
+  }
+
+  describe(token, { external, issues }) {
     const { source, commit, warnings, items } = this.lookup(token)
     return {
       token,
       source,
       commit,
       warnings,
+      issues,
       catalogReady: external !== null,
       items: items.map(({ files, ...item }) => ({
         ...item,
@@ -237,10 +248,7 @@ export class Manager {
       this.refresh()
       if (action === 'recheck') {
         this.lookup(input.token)
-        const external = await this.external(signal)
-        signal?.throwIfAborted()
-        this.refresh()
-        return this.describe(input.token, external)
+        return this.describe(input.token, await this.previewCatalog(signal))
       }
       if (action === 'scan') {
         check(this.pending.size < 4, '已有四份扫描结果，请关闭不需要的预览或等待过期。')
@@ -251,9 +259,7 @@ export class Manager {
           check(!proxy?.warning, proxy?.warning)
         }
         const scan = await scanGit(source, signal, undefined, proxy)
-        const external = await this.external(signal)
-        signal?.throwIfAborted()
-        this.refresh()
+        const catalog = await this.previewCatalog(signal)
         const token = randomUUID()
         this.pending.set(token, {
           ...scan,
@@ -261,10 +267,14 @@ export class Manager {
           until: Date.now() + 600000,
           timer: setTimeout(() => this.expire(token), 600000).unref(),
         })
-        return this.describe(token, external)
+        return this.describe(token, catalog)
       }
       check(input.revision === this.state.revision, stale)
       return await this.change(action, input, signal)
+    } catch (error) {
+      // Only diagnose after change() rolls back staging and releases its write lock.
+      if (error instanceof CatalogUnavailable) error.issues = await this.diagnose(signal)
+      throw error
     } finally {
       this.busy = false
     }
@@ -381,7 +391,7 @@ export function endpoint(manager, writable, lifetime) {
         error: {
           code: e instanceof Notice ? 'git-skills/rejected' : 'git-skills/internal',
           message: e instanceof Notice ? e.message : '操作失败，请检查仓库地址、文件格式及目录权限。',
-          details: {},
+          details: e instanceof CatalogUnavailable ? { issues: e.issues } : {},
         },
       }
     }
