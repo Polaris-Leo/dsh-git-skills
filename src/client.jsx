@@ -43,7 +43,7 @@ export function apply(ctx) {
 }
 
 const empty = { url: '', ref: '', subdir: '' }
-const labels = { new: '可安装', same: '已安装', conflict: '名称冲突', update: '可更新' }
+const labels = { new: '可安装', same: '已安装', conflict: '名称冲突', update: '可更新', pending: '待核对' }
 const available = (i) => ['new', 'update'].includes(i.status)
 const repoName = (url) =>
   url
@@ -115,12 +115,13 @@ function Panel({ connection }) {
     }
   }, [checkProxy])
   const locked = !!busy
+  const scanToken = scan?.token
   useEffect(() => {
-    if (!scan) return
+    if (!scanToken) return
     return () => {
-      connection.rpc.call('/git-skills', 'discard', { token: scan.token }).catch(() => {})
+      connection.rpc.call('/git-skills', 'discard', { token: scanToken }).catch(() => {})
     }
-  }, [scan, connection])
+  }, [scanToken, connection])
 
   function reset(source) {
     setForm(source)
@@ -173,6 +174,12 @@ function Panel({ connection }) {
       setForm(result.source)
     })
   }
+  const recheck = () =>
+    run('recheck', { token: scanToken }, (result) => {
+      setScan(result)
+      choose((paths) => paths.filter((path) => result.items.some((i) => i.path === path && available(i))))
+      notify(result.catalogReady ? '已完成同名检查。' : '目录仍未就绪，请稍后重试。')
+    })
   function save(action, payload, message) {
     run(action, payload, (next) => {
       setState(next)
@@ -354,7 +361,7 @@ function Panel({ connection }) {
       {error && (
         <div className="gs-alert" role="alert">
           {error}{' '}
-          {scan && ['install', 'preview'].includes(failedAction)
+          {scan && ['install', 'preview', 'recheck'].includes(failedAction)
             ? small('重新扫描', () =>
                 run('list', {}, (next) => {
                   setState(next)
@@ -365,7 +372,13 @@ function Panel({ connection }) {
         </div>
       )}
       <div role="status" hidden={!busy && !note}>
-        {locked ? (busy === 'scan' ? '正在读取 Git 仓库…' : '正在处理…') : note}
+        {locked
+          ? busy === 'scan'
+            ? '正在读取 Git 仓库…'
+            : busy === 'recheck'
+              ? '正在核对技能目录…'
+              : '正在处理…'
+          : note}
       </div>
       {form && !scan && (
         <form
@@ -408,9 +421,18 @@ function Panel({ connection }) {
             {form.subdir && ' · ' + form.subdir}
           </div>
           <div>
-            找到 {scan.items.length} 个技能，{updates} 个可更新。这里只预览
+            找到 {scan.items.length} 个技能{scan.catalogReady ? '，' + updates + ' 个可更新' : ''}。这里只预览
             SKILL.md。请在源仓库核对该提交的脚本和依赖，只安装信任的内容。
           </div>
+          {scan.catalogReady === false && (
+            <div className="gs-line">
+              <div className="gs-fill gs-alert">
+                仓库已读取。DSH
+                技能目录加载不完整，暂时只能预览。请检查技能源的读取权限或目录监听错误，再核对同名技能。
+              </div>
+              {small('重新核对', recheck, false, 'outline')}
+            </div>
+          )}
           {new Set(scan.items.map((i) => i.name)).size < scan.items.length && (
             <div className="gs-meta">同名技能只选一个，选择另一项将替换之前的选择。</div>
           )}

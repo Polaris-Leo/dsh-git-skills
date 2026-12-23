@@ -13,10 +13,12 @@ const preview = (raw) => (raw.length > 65536 ? raw.slice(0, 65536) + '\n…（�
 
 function classify(item, source, installed, external) {
   const old = installed.find((row) => row.name === item.name)
-  if (!old) return external.has(item.name) ? 'conflict' : 'new'
+  if (external?.has(item.name)) return 'conflict'
+  if (!old) return external ? 'new' : 'pending'
   if (old.source.url !== source.url || old.source.ref !== source.ref || old.path !== item.path)
     return 'conflict'
-  return old.tree === item.tree ? 'same' : 'update'
+  if (old.tree === item.tree) return 'same'
+  return external ? 'update' : 'pending'
 }
 
 export class Manager {
@@ -144,6 +146,26 @@ export class Manager {
     check(scan && Date.now() < scan.until, expired)
     return scan
   }
+  async requireCatalog(signal) {
+    const names = await this.external(signal)
+    check(names, 'DSH 技能目录暂不可用，无法确认是否重名，未写入任何技能。请检查技能源的读取权限后重试。')
+    return names
+  }
+
+  describe(token, external) {
+    const { source, commit, warnings, items } = this.lookup(token)
+    return {
+      token,
+      source,
+      commit,
+      warnings,
+      catalogReady: external !== null,
+      items: items.map(({ files, ...item }) => ({
+        ...item,
+        status: classify(item, source, this.state.items, external),
+      })),
+    }
+  }
   async proxyEnabled() {
     try {
       const { enabled } = JSON.parse(await readFile(this.proxyFile, 'utf8'))
@@ -213,6 +235,13 @@ export class Manager {
     try {
       if (action === 'setProxy') return await this.setProxy(input.enabled, signal)
       this.refresh()
+      if (action === 'recheck') {
+        this.lookup(input.token)
+        const external = await this.external(signal)
+        signal?.throwIfAborted()
+        this.refresh()
+        return this.describe(input.token, external)
+      }
       if (action === 'scan') {
         check(this.pending.size < 4, '已有四份扫描结果，请关闭不需要的预览或等待过期。')
         const source = sourceOf(input)
@@ -222,8 +251,9 @@ export class Manager {
           check(!proxy?.warning, proxy?.warning)
         }
         const scan = await scanGit(source, signal, undefined, proxy)
-        const external = await this.external()
+        const external = await this.external(signal)
         signal?.throwIfAborted()
+        this.refresh()
         const token = randomUUID()
         this.pending.set(token, {
           ...scan,
@@ -231,16 +261,7 @@ export class Manager {
           until: Date.now() + 600000,
           timer: setTimeout(() => this.expire(token), 600000).unref(),
         })
-        return {
-          source,
-          token,
-          commit: scan.commit,
-          warnings: scan.warnings,
-          items: scan.items.map(({ files, ...i }) => ({
-            ...i,
-            status: classify(i, source, this.state.items, external),
-          })),
-        }
+        return this.describe(token, external)
       }
       check(input.revision === this.state.revision, stale)
       return await this.change(action, input, signal)
@@ -268,7 +289,7 @@ export class Manager {
           Array.isArray(input.paths) && input.paths.length && input.paths.length <= scan.items.length,
           '请选择要安装的技能。',
         )
-        const external = await this.external()
+        const external = await this.requireCatalog(signal)
         for (const path of input.paths) {
           const item = scan.items.find((i) => i.path === path)
           check(item && !names.has(item.name), '请选择有效且名称不重复的技能。')
@@ -319,7 +340,7 @@ export class Manager {
       // the final version check and the synchronous atomic rename.
       if (names.size) {
         const version = this.registryVersion
-        const external = await this.external()
+        const external = await this.requireCatalog(signal)
         check(version === this.registryVersion, stale)
         check(![...names].some((name) => external.has(name)), '技能与现有技能同名，请重新扫描。')
       }

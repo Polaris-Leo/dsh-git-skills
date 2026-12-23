@@ -40,6 +40,12 @@ dsh plugin --profile web add @nakiripolaris/dsh-git-skills --ignore-scripts
 
 也可输入 `https://github.com/owner/repo/tree/main/skills`、`git@github.com:owner/repo.git`、SSH URL、`file:///` 地址或本机 Git 仓库的绝对路径。分支名含斜线时，请分别填写仓库、分支及子目录。本机仓库只读取提交。私有仓库需事先配置本机非交互式 Git 凭据或 SSH 密钥并验证主机，地址不能嵌入令牌。
 
+## 仓库已读取，技能显示「待核对」
+
+从 0.1.4 起，若 DSH 暂时无法列出完整的技能目录，插件会自动重试两次。仍未恢复时可查看仓库和 `SKILL.md`，安装与更新暂时不可用。请检查 DSH 日志中的 `skill provider`、`skill root` 或 `failed to watch`，核实对应技能源的读取权限及目录监听状态。
+
+修复后点「重新核对」，插件会沿用这次扫描的提交，不会再次拉取仓库。预览过期或已安装列表改变后需重新扫描。安装前和提交变更前都会复查完整目录，无法排除同名冲突时整批取消。
+
 ## 数据与边界
 
 - 只允许宿主所有者访问，扫描与修改还需要可写配置。按需联网，手动检查更新。不会向远端写入，也不会执行仓库中的安装脚本。技能内容会影响 Agent 行为，请只安装可信来源。
