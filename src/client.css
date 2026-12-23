@@ -159,3 +159,60 @@
 .gs-panel .gs-revisions code:last-child {
   color: var(--accent);
 }
+.gs-panel .gs-features {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, currentColor 3%, transparent);
+}
+.gs-panel .gs-feature + .gs-feature {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.gs-panel .gs-feature-label {
+  font-weight: 550;
+  margin-right: auto;
+}
+.gs-panel .gs-choices {
+  display: flex;
+  gap: 3px;
+  flex-wrap: wrap;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+.gs-panel .gs-choices button {
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  color: inherit;
+  background: transparent;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.gs-panel .gs-choices button:hover {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+.gs-panel .gs-choices button[aria-pressed='true'] {
+  color: var(--dsw-alias-label-primary);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 33%, transparent);
+  font-weight: 600;
+}
+.gs-panel .gs-choices button:focus-visible {
+  outline: 2px solid var(--accent);
+}
+.gs-panel .gs-choices button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+.gs-panel .gs-feature .gs-desc {
+  font-size: 12px;
+  margin-top: 6px;
+}

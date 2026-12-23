@@ -696,3 +696,166 @@ test('more than four sources share one preview, released on discard', async (t) 
   await m.run('discard', { token: scan.token })
   assert.equal(m.pending.size, 0)
 })
+
+const featureFile = 'skills/a/git-skill-settings.json'
+const featureSpec = {
+  version: 1,
+  settings: [
+    { key: 'notes', type: 'toggle', label: '项目备注', default: 'off' },
+    {
+      key: 'strategy',
+      type: 'choice',
+      label: '处理方式',
+      default: 'off',
+      options: [
+        { value: 'off', label: '关闭' },
+        { value: 'local', label: '仅本地' },
+        { value: 'pr', label: '同步', description: '需授权' },
+      ],
+    },
+  ],
+}
+
+test('declarative controls are scoped, persistent, revalidated and carried across compatible updates', async (t) => {
+  const f = fixture(t)
+  const write = (spec) => {
+    f.write(featureFile, JSON.stringify(spec))
+    f.commit()
+  }
+  write(featureSpec)
+  const m = new Manager(f.dir)
+  await installPair(m, f.repo)
+  const view = async () => (await m.run('list')).items[0].features
+  const initial = await m.run('list')
+  assert.equal(initial.items[1].features, undefined)
+  assert.deepEqual(
+    (await view()).map((i) => i.value),
+    ['off', 'off'],
+  )
+  const first = initial.items[0]
+  const input = {
+    name: 'alpha',
+    key: 'strategy',
+    value: 'local',
+    revision: initial.revision,
+    id: first.id,
+    previous: 'off',
+  }
+  const set = (extra = {}) => m.run('setFeature', { ...input, ...extra })
+  for (const attempt of [
+    { key: '../escape' },
+    { name: 'beta' },
+    { value: 'bad' },
+    { id: 'invalid' },
+    { revision: 'stale' },
+    { value: true },
+  ])
+    await assert.rejects(set(attempt))
+  const ReadOnly = endpoint(m, () => false, new AbortController().signal)
+  assert.equal(
+    (await ReadOnly('setFeature', input, new AbortController().signal, { principal: { kind: 'owner' } })).ok,
+    false,
+  )
+  const untrusted = endpoint(m, () => true, new AbortController().signal)
+  assert.equal(
+    (await untrusted('setFeature', input, new AbortController().signal, { principal: { kind: 'guest' } })).ok,
+    false,
+  )
+  await set()
+  await assert.rejects(set({ value: 'pr' }))
+  await set({ key: 'notes', value: 'on' })
+  assert.deepEqual(
+    (await new Manager(f.dir).run('list')).items[0].features.map((i) => i.value),
+    ['on', 'local'],
+  )
+  assert.equal(m.state.revision, initial.revision)
+  const pref = join(f.dir, 'preferences', first.id)
+  assert.equal(readFileSync(join(pref, 'feature-strategy.txt'), 'utf8').trim(), 'local')
+  f.write('skills/a/ref.txt', 'updated')
+  f.commit()
+  const update = async () => {
+    const { token } = await checkUpdates(m)
+    await m.run('update', { names: ['alpha'], token, revision: m.state.revision })
+  }
+  await update()
+  assert.deepEqual(
+    (await view()).map((i) => i.value),
+    ['on', 'local'],
+  )
+  assert.equal(readdirSync(join(f.dir, 'preferences')).includes(first.id), false)
+  const reduced = structuredClone(featureSpec)
+  reduced.settings[1].options.splice(1, 1)
+  write(reduced)
+  await update()
+  assert.deepEqual(
+    (await view()).map((i) => i.value),
+    ['on', 'off'],
+  )
+  await m.run('remove', { name: 'alpha', revision: m.state.revision })
+  assert.deepEqual(readdirSync(join(f.dir, 'preferences')), [])
+})
+
+test('invalid optional declarations never prevent installation, loading or removal', async (t) => {
+  const f = fixture(t)
+  const m = new Manager(f.dir)
+  const toggle = featureSpec.settings[0]
+  for (const spec of [
+    '{',
+    ' '.repeat(17000),
+    { ...featureSpec, version: 2 },
+    { ...featureSpec, command: 'echo unsafe' },
+    { version: 1, settings: [toggle, toggle] },
+    { version: 1, settings: [{ ...toggle, key: '../../state' }] },
+    { version: 1, settings: [{ ...toggle, type: 'script' }] },
+    { version: 1, settings: [{ ...featureSpec.settings[1], default: 'invalid' }] },
+  ]) {
+    f.write(featureFile, typeof spec === 'string' ? spec : JSON.stringify(spec))
+    f.commit()
+    await installFrom(m, f.repo, ['skills/a'])
+    const [item] = (await m.run('list')).items
+    assert.equal(item.features, undefined)
+    assert.ok(item.featureError)
+    assert.ok(await m.provider.get((await m.provider.list())[0]))
+    await assert.rejects(
+      m.run('setFeature', {
+        name: 'alpha',
+        id: item.id,
+        key: 'notes',
+        value: 'on',
+        previous: 'off',
+        revision: m.state.revision,
+      }),
+    )
+    await m.run('remove', { name: 'alpha', revision: m.state.revision })
+  }
+})
+
+test('rolled-back updates keep only the original preferences; bad preference paths are isolated', async (t) => {
+  const f = fixture(t)
+  f.write(featureFile, JSON.stringify(featureSpec))
+  f.commit()
+  const m = new Manager(f.dir)
+  const initial = await installPair(m, f.repo)
+  const { name, id } = initial.items[0]
+  const revision = initial.revision
+  await m.run('setFeature', { name, id, revision, key: 'notes', previous: 'off', value: 'on' })
+  f.write('skills/a/ref.md', 'updated')
+  f.commit()
+  const { token } = await checkUpdates(m)
+  let calls = 0
+  m.external = async () => (++calls === 2 ? null : new Set())
+  await assert.rejects(m.run('update', { token, revision, names: [name] }), /目录/)
+  const dir = join(f.dir, 'preferences')
+  assert.deepEqual(readdirSync(dir), [id])
+  assert.equal((await m.run('list')).items[0].features[0].value, 'on')
+  if (process.platform !== 'win32') {
+    const file = join(dir, id, 'feature-notes.txt')
+    rmSync(file)
+    symlinkSync(join(f.dir, 'state.json'), file)
+    assert.ok((await m.run('list')).items[0].featureError)
+    await assert.rejects(
+      m.run('setFeature', { name, id, revision, key: 'notes', previous: 'on', value: 'off' }),
+    )
+    assert.equal(m.load().revision, revision)
+  }
+})
