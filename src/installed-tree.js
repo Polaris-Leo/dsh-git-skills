@@ -66,8 +66,8 @@ export function filterTree(nodes, names) {
     .filter((node) => node.total)
 }
 
-export function expanded(node, layout, searching = false) {
-  return layout.get(node.path) ?? (searching || node.total <= 5)
+export function expanded(node, layout, filtering = false) {
+  return layout.get(node.path) ?? (filtering || node.total <= 5)
 }
 
 const prefix = 'dsh-git-skills:layout:v1:'

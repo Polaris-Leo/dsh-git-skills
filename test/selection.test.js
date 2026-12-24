@@ -44,6 +44,27 @@ test('filter matches name, description, path and source URL without case or oute
   assert.deepEqual(filterSkills(special, 'missing'), [])
 })
 
+test('disabled-only filtering intersects with search and drops an item as soon as it is re-enabled', () => {
+  const installed = [
+    item('alpha-enabled', { path: 'skills/alpha', enabled: true }),
+    item('alpha-disabled', { path: 'skills/alpha-off', enabled: false }),
+    item('beta-disabled', { path: 'skills/beta', enabled: false }),
+    item('other-disabled', { description: 'Unique disabled token', enabled: false }),
+  ]
+  assert.deepEqual(filterSkills(installed, '', true), installed.slice(1))
+  assert.deepEqual(filterSkills(installed, '  ALPHA ', true), [installed[1]])
+  assert.deepEqual(filterSkills(installed, 'BETA', true), [installed[2]])
+  assert.deepEqual(filterSkills(installed, 'unique disabled', true), [installed[3]])
+  assert.deepEqual(filterSkills(installed, 'alpha', false), [installed[0], installed[1]])
+  assert.deepEqual(filterSkills(installed, 'missing', true), [])
+  const reenabled = installed.map((i) => (i.name === 'alpha-disabled' ? { ...i, enabled: true } : i))
+  assert.deepEqual(filterSkills(reenabled, 'alpha', true), [])
+  assert.deepEqual(
+    filterSkills(reenabled, 'alpha', false).map((i) => i.name),
+    ['alpha-enabled', 'alpha-disabled'],
+  )
+})
+
 test('split reports chosen paths hidden by the current query and keeps visible choices in order', () => {
   const chosen = paths('alpha-skill', 'banana-skill', 'blueberry-skill', 'cherry-skill')
   const snapshot = [...chosen]
@@ -173,6 +194,17 @@ test('pending removal survives only while its skill stays visible under the curr
     '',
     'returning from a hidden filter requires a fresh confirmation',
   )
+  const installed = [
+    item('alpha-skill', { enabled: true }),
+    item('alpha-off', { path: 'skills/alpha-off', enabled: false }),
+    item('beta-off', { path: 'skills/beta-off', enabled: false }),
+  ]
+  assert.equal(visibleRemoval('alpha-skill', installed, '', true), '')
+  assert.equal(visibleRemoval('alpha-off', installed, '', true), 'alpha-off')
+  assert.equal(visibleRemoval('alpha-off', installed, 'alpha', true), 'alpha-off')
+  assert.equal(visibleRemoval('alpha-off', installed, 'beta', true), '')
+  assert.equal(visibleRemoval('beta-off', installed, 'alpha', true), '')
+  assert.equal(visibleRemoval('alpha-skill', installed, 'alpha', false), 'alpha-skill')
 })
 
 test('update choices include only updatable skills and enabled choices exclude disabled ones', () => {

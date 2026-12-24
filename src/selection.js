@@ -1,10 +1,12 @@
-export function filterSkills(items, query) {
+export function filterSkills(items, query, disabledOnly = false) {
   const q = query.trim().toLowerCase()
-  return items.filter((i) =>
-    [i.name, i.originalName, '/' + i.name, i.description, i.path, i.source?.url]
-      .join(' ')
-      .toLowerCase()
-      .includes(q),
+  return items.filter(
+    (i) =>
+      (!disabledOnly || !i.enabled) &&
+      [i.name, i.originalName, '/' + i.name, i.description, i.path, i.source?.url]
+        .join(' ')
+        .toLowerCase()
+        .includes(q),
   )
 }
 
@@ -34,8 +36,8 @@ export function replacementNotice(item, items, chosen, hiddenPaths = []) {
   )
 }
 
-export function visibleRemoval(pending, items, query) {
-  return pending && filterSkills(items, query).some((i) => i.name === pending) ? pending : ''
+export function visibleRemoval(pending, items, query, disabledOnly = false) {
+  return pending && filterSkills(items, query, disabledOnly).some((i) => i.name === pending) ? pending : ''
 }
 
 export function updateNames(result) {

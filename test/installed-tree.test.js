@@ -68,6 +68,39 @@ test('search preserves ancestors, excludes unrelated siblings and never changes 
   assert.deepEqual(filterTree(roots, new Set()), [])
 })
 
+test('disabled-only results keep their ancestors and expand in spite of saved folds', () => {
+  const roots = installedTree(skills)
+  const disabledNames = new Set(skills.filter((i) => !i.enabled).map((i) => i.name))
+  const [repo] = filterTree(roots, disabledNames)
+  assert.deepEqual([repo.total, repo.enabled], [1, 0])
+  const packs = repo.children[0]
+  const data = packs.children[0]
+  const sql = data.children[0]
+  assert.deepEqual(paths(repo), ['packs'])
+  assert.deepEqual(paths(packs), ['packs/data'])
+  assert.deepEqual(paths(data), ['packs/data/sql'])
+  assert.deepEqual(names(sql), ['join'])
+  assert.deepEqual([packs.total, packs.enabled], [1, 0])
+  assert.deepEqual([data.total, data.enabled], [1, 0])
+  assert.deepEqual([sql.total, sql.enabled], [1, 0])
+  const folds = new Map([
+    ['', false],
+    ['packs', false],
+    ['packs/data', false],
+    ['packs/data/sql', false],
+  ])
+  for (const node of [repo, packs, data, sql]) {
+    assert.equal(expanded(node, folds), false, 'saved folds apply outside filtering')
+    assert.equal(expanded(node, new Map(), true), true, 'filtering expands unless overridden')
+    assert.equal(
+      expanded(node, new Map([[node.path, false]]), true),
+      false,
+      'a temporary fold during filtering still collapses its own node',
+    )
+  }
+  assert.deepEqual([roots[0].total, roots[0].enabled], [7, 6])
+})
+
 test('wide repositories default closed, small groups stay visible and overrides survive storage failures', () => {
   const [repo] = installedTree(
     Array.from({ length: 400 }, (_, i) => item('skill-' + i, 'pack' + (i % 20) + '/skill-' + i)),
