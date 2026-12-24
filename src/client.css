@@ -89,6 +89,17 @@
 .gs-panel .gs-meta.gs-update-notice {
   color: var(--dsw-alias-state-warn-primary);
 }
+.gs-panel .gs-meta.gs-replace {
+  display: inline-block;
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 36%, transparent);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, transparent);
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
 .gs-panel .gs-desc {
   margin-top: 4px;
   color: var(--dsw-alias-label-secondary);

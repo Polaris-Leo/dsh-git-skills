@@ -5,6 +5,8 @@ import {
   enabledUpdateNames,
   filterSkills,
   noEnabledUpdates,
+  replacementNotice,
+  replacementPath,
   splitSelection,
   updateNames,
   visibleRemoval,
@@ -73,6 +75,61 @@ test('all chosen items can be hidden, including by a query without any matches',
     visible: [],
     hidden: chosen,
   })
+})
+
+test('replacement names only the selected same-identifier path and clears after aliases diverge', () => {
+  const duplicates = [
+    item('shared', { path: 'one' }),
+    item('shared', { path: 'two' }),
+    item('unique', { path: 'three' }),
+    item('shared', { path: 'four' }),
+  ]
+  assert.equal(replacementPath(duplicates[1], duplicates, ['one']), 'one')
+  assert.equal(replacementPath(duplicates[3], duplicates, ['one']), 'one')
+  assert.equal(replacementPath(duplicates[0], duplicates, ['one']), '')
+  assert.equal(replacementPath(duplicates[2], duplicates, ['one']), '')
+  assert.equal(replacementPath(duplicates[1], duplicates, []), '')
+  assert.equal(replacementPath(duplicates[0], duplicates, ['two']), 'two')
+  assert.equal(replacementPath(duplicates[0], duplicates, ['one', 'three']), '')
+  assert.equal(replacementPath(duplicates[0], duplicates, ['missing']), '')
+
+  const hidden = filterSkills(duplicates, 'two')
+  assert.deepEqual(
+    hidden.map((i) => i.path),
+    ['two'],
+  )
+  assert.equal(
+    replacementPath(hidden[0], duplicates, ['one']),
+    'one',
+    'full items keep the hidden selected path available to the warning',
+  )
+
+  const aliased = duplicates.map((i) => (i.path === 'two' ? { ...i, name: 'shared-two' } : i))
+  assert.equal(replacementPath(aliased[1], aliased, ['one']), '')
+  assert.equal(replacementPath(aliased[0], aliased, ['two']), '')
+  assert.equal(replacementPath(aliased[1], aliased, ['one', 'two']), '')
+})
+
+test('replacement notice names the path, marks hidden targets, and stays empty without a collision', () => {
+  const duplicates = [
+    item('shared', { path: 'one' }),
+    item('shared', { path: 'two' }),
+    item('unique', { path: 'three' }),
+  ]
+  assert.equal(replacementNotice(duplicates[1], duplicates, ['one']), '勾选后将替换已选项（路径：one）')
+  assert.equal(
+    replacementNotice(duplicates[1], duplicates, ['one'], ['one']),
+    '勾选后将替换已选项（路径：one；当前被筛选隐藏）',
+  )
+  assert.equal(replacementNotice(duplicates[1], duplicates, []), '')
+  assert.equal(replacementNotice(duplicates[0], duplicates, ['one']), '')
+  assert.equal(replacementNotice(duplicates[2], duplicates, ['one']), '')
+  const root = [item('root-skill', { path: '.' }), item('root-skill', { path: 'nested' })]
+  assert.equal(replacementNotice(root[1], root, ['.']), '勾选后将替换已选项（路径：仓库根目录）')
+  assert.equal(
+    replacementNotice(root[1], root, ['.'], ['.']),
+    '勾选后将替换已选项（路径：仓库根目录；当前被筛选隐藏）',
+  )
 })
 
 test('unselected matches are not reported and same-name visible items do not stand in for hidden choices', () => {
