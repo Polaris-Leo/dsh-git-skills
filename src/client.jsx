@@ -4,7 +4,7 @@ import { InstalledList, Branch, repoName } from './installed-list.jsx'
 import { FeatureControls } from './feature-controls.jsx'
 import { UpdateReview } from './update-review.jsx'
 import { Diagnosis } from './diagnosis.jsx'
-import { filterSkills, splitSelection, updateNames, visibleRemoval } from './selection.js'
+import { filterSkills, replacementNotice, splitSelection, updateNames, visibleRemoval } from './selection.js'
 import { useState, useEffect } from 'react'
 import { Button, Input, Switch, Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
 
@@ -308,6 +308,9 @@ function Panel({ connection }) {
   function row(i, depth = 0) {
     const key = scan ? i.path : i.name
     const opened = detail?.key === key
+    const replaceNotice = scan && available(i) ? replacementNotice(i, scan.items, chosen, hidden) : ''
+    const itemPath = i.path === '.' ? '仓库根目录' : i.path
+    const sameName = scan?.items.some((other) => other.path !== i.path && other.name === i.name)
     const view = () => {
       edit(null)
       confirm('')
@@ -319,7 +322,8 @@ function Panel({ connection }) {
         <div className="gs-line">
           {scan ? (
             <Checkbox
-              label={i.name}
+              label={scan && sameName ? i.name + ' · ' + itemPath : i.name}
+              title={replaceNotice || undefined}
               checked={chosen.includes(i.path)}
               disabled={locked || !available(i)}
               onChange={(on) =>
@@ -356,6 +360,11 @@ function Panel({ connection }) {
             />
           )}
         </div>
+        {replaceNotice && (
+          <div className="gs-meta gs-replace" role="status">
+            {replaceNotice}
+          </div>
+        )}
         <NameMapping item={i} />
         {draft?.key === key && (
           <NameEditor

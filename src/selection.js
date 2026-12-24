@@ -16,6 +16,24 @@ export function splitSelection(chosen, visible) {
   }
 }
 
+export function replacementPath(item, items, chosen) {
+  if (chosen.includes(item.path)) return ''
+  return (
+    items.find((other) => other.path !== item.path && other.name === item.name && chosen.includes(other.path))
+      ?.path || ''
+  )
+}
+
+export function replacementNotice(item, items, chosen, hiddenPaths = []) {
+  const path = replacementPath(item, items, chosen)
+  if (!path) return ''
+  return (
+    '勾选后将替换已选项（路径：' +
+    (path === '.' ? '仓库根目录' : path) +
+    (hiddenPaths.includes(path) ? '；当前被筛选隐藏）' : '）')
+  )
+}
+
 export function visibleRemoval(pending, items, query) {
   return pending && filterSkills(items, query).some((i) => i.name === pending) ? pending : ''
 }
