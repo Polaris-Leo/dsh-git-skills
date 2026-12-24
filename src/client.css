@@ -338,3 +338,16 @@
 .gs-panel .gs-name-map bdi {
   white-space: pre-wrap;
 }
+.gs-panel .gs-name-editor {
+  margin-block: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+  display: grid;
+  gap: 6px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.gs-panel .gs-name-editor code {
+  color: var(--accent);
+}

@@ -1041,3 +1041,216 @@ test('pending names avoid active local agent skills and never silently change on
     'conflict',
   )
 })
+
+test('custom command for Chinese name, pinned preview, rescan, disabled update and restore', async (t) => {
+  const f = fixture(t)
+  f.write('zh/SKILL.md', f.skill('中文工具'))
+  f.write('dup/SKILL.md', f.skill('alpha'))
+  f.commit()
+  const external = new Set(['dsh-doc'])
+  let m = new Manager(f.dir, async () => external)
+  const run = (action, p = {}) => m.run(action, { revision: m.state.revision, ...p })
+  let scan = await run('scan', { url: f.repo })
+  const row = (path) => scan.items.find((i) => i.path === path)
+  const original = row('zh').name
+  const edit = (path, alias) => run('setScanAlias', { token: scan.token, path, name: row(path).name, alias })
+  await assert.rejects(edit('zh', 'beta'), /占用/)
+  await assert.rejects(edit('zh', 'dsh-doc'), /占用/)
+  await assert.rejects(edit('zh', 'BAD!'), /小写/)
+  const oldToken = scan.token
+  scan = await edit('zh', '/gong-ju')
+  await assert.rejects(run('install', { token: oldToken, paths: ['zh'] }), /过期/)
+  assert.equal(row('zh').defaultName, original)
+  assert.equal(row('zh').originalName, '中文工具')
+  assert.equal(m.state.items.length, 0)
+  await assert.rejects(edit('dup', 'gong-ju'), /占用/)
+  scan = await edit('dup', 'alpha-2')
+  scan = await run('recheck', { token: scan.token })
+  assert.equal(row('zh').name, 'gong-ju')
+  await run('install', { token: scan.token, paths: ['zh', 'skills/a', 'dup'] })
+  assert.equal(await run('preview', { name: 'gong-ju' }), f.skill('中文工具'))
+  await run('toggle', { name: 'gong-ju', enabled: false })
+  m = new Manager(f.dir, async () => external)
+  f.write('zh/SKILL.md', f.skill('中文工具') + ' v2')
+  f.write('dup/SKILL.md', f.skill('alpha') + ' other')
+  f.commit()
+  scan = await run('scan', { url: f.repo })
+  assert.equal(row('dup').name, 'alpha-2')
+  assert.equal(row('dup').status, 'update')
+  assert.equal(row('zh').name, 'gong-ju')
+  await assert.rejects(edit('zh', 'other'), /已安装/)
+  await run('install', { token: scan.token, paths: ['dup'] })
+  const b = await checkUpdates(m)
+  assert.equal(b.items.find((i) => i.name === 'gong-ju').defaultName, original)
+  await run('update', { token: b.token, names: ['gong-ju'] })
+  const current = m.state.items.find((i) => i.name === 'gong-ju')
+  assert.equal(current.enabled, false)
+  assert.equal(current.originalName, '中文工具')
+  assert.equal(await run('preview', { name: 'gong-ju' }), f.skill('中文工具') + ' v2')
+  external.add(original)
+  await assert.rejects(run('rename', { id: current.id, name: 'gong-ju', alias: null }), /占用/)
+  external.clear()
+  const after = await run('rename', { id: current.id, name: 'gong-ju', alias: null })
+  const restored = after.items.find((i) => i.name === original)
+  assert.equal(restored.defaultName, undefined)
+  assert.equal(restored.originalName, '中文工具')
+  assert.equal(restored.enabled, false)
+  assert.equal(after.items.length, 3)
+})
+
+test('rename rejects stale candidates but preserves snapshots, flags and features through updates', async (t) => {
+  const f = fixture(t)
+  f.write(featureFile, JSON.stringify(featureSpec))
+  f.commit()
+  const m = new Manager(f.dir)
+  await installPair(m, f.repo)
+  const [a, b] = await m.provider.list()
+  const second = new Manager(f.dir)
+  let changed = 0
+  m.invalidate = () => changed++
+  const revision = m.state.revision
+  await m.run('setFeature', {
+    id: a.locator,
+    name: 'alpha',
+    key: 'notes',
+    previous: 'off',
+    value: 'on',
+    revision,
+  })
+  const preview = await m.run('scan', { url: f.repo })
+  const before = readFileSync(join(m.location(a.locator), 'SKILL.md'))
+  const input = { name: 'alpha', id: a.locator, alias: 'easy', revision }
+  const result = await m.run('rename', input)
+  assert.equal(changed, 1)
+  assert.equal(await second.provider.get(a), undefined)
+  assert.equal(await m.provider.get(a), undefined)
+  assert.ok(await m.provider.get(b))
+  const next = (await second.provider.list()).find((i) => i.name === 'easy')
+  assert.equal(next.locator, a.locator)
+  assert.equal((await second.provider.get(next)).content, 'Instructions for alpha')
+  assert.deepEqual(readFileSync(join(m.location(a.locator), 'SKILL.md')), before)
+  const item = result.items.find((i) => i.name === 'easy')
+  assert.equal(item.originalName, 'alpha')
+  assert.equal(item.defaultName, 'alpha')
+  assert.equal(item.features[0].value, 'on')
+  assert.equal(item.invocation.modelInvocable, false)
+  await assert.rejects(m.run('rename', input), /刷新/)
+  await assert.rejects(m.run('preview', { token: preview.token, path: 'skills/a' }), /过期/)
+  f.write('skills/a/refs/help.txt', 'v2')
+  f.commit()
+  const scan = await m.run('scan', { url: f.repo, subdir: 'skills', compatibleNames: false })
+  const entry = scan.items.find((i) => i.name === 'easy')
+  assert.equal(entry.status, 'update')
+  const updated = await m.run('install', {
+    token: scan.token,
+    paths: ['skills/a'],
+    revision: result.revision,
+  })
+  const current = updated.items.find((i) => i.name === 'easy')
+  assert.equal(current.defaultName, 'alpha')
+  assert.equal(current.features[0].value, 'on')
+  assert.equal(readFileSync(join(m.location(current.id), 'refs/help.txt'), 'utf8'), 'v2')
+  f.write('skills/a/SKILL.md', f.skill('easy'))
+  f.commit()
+  assert.equal((await checkUpdates(m)).items.find((i) => i.name === 'easy').status, 'skipped')
+  const conflict = await m.run('scan', { url: f.repo })
+  assert.equal(conflict.items.find((i) => i.path === 'skills/a').status, 'conflict')
+  await assert.rejects(
+    m.run('setScanAlias', {
+      revision: updated.revision,
+      token: conflict.token,
+      path: 'skills/a',
+      name: 'easy',
+      alias: 'other',
+    }),
+    /已安装/,
+  )
+  const restored = await m.run('rename', {
+    revision: updated.revision,
+    id: current.id,
+    name: 'easy',
+    alias: null,
+  })
+  assert.equal(restored.items[0].name, 'alpha')
+  assert.equal(restored.items[0].originalName, undefined)
+})
+
+test('rename blocks disabled, external, incomplete, invalid or late collisions without partial writes', async (t) => {
+  const f = fixture(t)
+  const m = new Manager(f.dir)
+  await installPair(m, f.repo)
+  await m.run('toggle', { name: 'beta', enabled: false, revision: m.state.revision })
+  const original = readFileSync(m.file)
+  const [item] = m.state.items
+  const input = { name: item.name, id: item.id, revision: m.state.revision, alias: 'ok' }
+  const rename = (p) => m.run('rename', { ...input, ...p })
+  for (const alias of [
+    'beta',
+    'alpha',
+    'A',
+    'x--y',
+    '-bad',
+    'x-',
+    '中文',
+    'a_b',
+    'x/abc',
+    '//ok',
+    'x'.repeat(65),
+    '',
+    null,
+    {},
+    undefined,
+  ])
+    await assert.rejects(rename({ alias }))
+  await assert.rejects(rename({ id: 'wrong' }))
+  const guest = endpoint(m, () => true, new AbortController().signal)
+  assert.equal(
+    (await guest('rename', input, new AbortController().signal, { principal: { kind: 'guest' } })).ok,
+    false,
+  )
+  const readOnly = endpoint(m, () => false, new AbortController().signal)
+  assert.equal(
+    (await readOnly('rename', input, new AbortController().signal, { principal: { kind: 'owner' } })).ok,
+    false,
+  )
+  m.external = async () => null
+  await assert.rejects(rename({}), /目录/)
+  let calls = 0
+  m.external = async () => (++calls === 1 ? new Set() : new Set(['ok']))
+  await assert.rejects(rename({}), /占用|同名/)
+  assert.equal(calls, 2)
+  assert.deepEqual(readFileSync(m.file), original)
+  assert.equal(m.state.revision, input.revision)
+})
+
+test('suggestions avoid the current name, inactive aliases, other candidates and host commands', async (t) => {
+  const f = fixture(t)
+  f.write('c/SKILL.md', f.skill('alpha-3'))
+  f.commit()
+  const m = new Manager(f.dir, async () => new Set(['alpha-2']))
+  const { items } = await installFrom(m, f.repo, ['skills/a'])
+  await m.run('toggle', { name: 'alpha', enabled: false, revision: m.state.revision })
+  const revision = m.state.revision
+  const rpc = endpoint(m, () => true, new AbortController().signal)
+  const scan = await m.run('scan', { url: f.repo })
+  const attempt = { token: scan.token, revision, path: 'skills/b', name: 'beta', alias: 'alpha' }
+  const rejected = await rpc('setScanAlias', attempt, new AbortController().signal, {
+    principal: { kind: 'owner' },
+  })
+  assert.equal(rejected.error.details.suggestion, 'alpha-4')
+  const next = await m.run('setScanAlias', { ...attempt, alias: rejected.error.details.suggestion })
+  const renamed = await m.run('install', { revision, token: next.token, paths: ['skills/b'] })
+  const target = renamed.items.find((i) => i.name === 'alpha-4')
+  assert.equal(target.originalName, 'beta')
+  assert.equal(target.defaultName, 'beta')
+  const reset = await m.run('rename', {
+    revision: renamed.revision,
+    id: target.id,
+    name: target.name,
+    alias: null,
+  })
+  assert.equal(reset.items[0].id, items[0].id)
+  assert.equal(reset.items[0].enabled, false)
+  assert.equal(reset.items[1].name, 'beta')
+  assert.equal(reset.items[1].originalName, undefined)
+})

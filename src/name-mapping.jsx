@@ -1,4 +1,6 @@
 import * as React from 'react'
+import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives'
+import { command, validCommand, commandHint } from './call-name.js'
 
 export function NameMapping({ item }) {
   if (!item.originalName) return null
@@ -9,7 +11,85 @@ export function NameMapping({ item }) {
       </span>
       <span aria-hidden="true">→</span>
       <code>/{item.name}</code>
-      {item.name !== item.aliasBase && <span className="gs-badge">已避开重名</span>}
+      {item.defaultName ? (
+        <span className="gs-badge">自定义</span>
+      ) : (
+        item.name !== item.aliasBase && <span className="gs-badge">已避开重名</span>
+      )}
     </div>
+  )
+}
+
+export function NameEditor({ item, draft, edit, locked, apply, preview }) {
+  const change = (value) => edit({ key: draft.key, value })
+  const name = command(draft.value)
+  const restoring = name === item.defaultName
+  const invalid = !restoring && !validCommand(name)
+  const disabled = invalid || locked || name === item.name
+  const cancel = () => edit(null)
+  return (
+    <form
+      className="gs-name-editor"
+      onSubmit={(e) => {
+        e.preventDefault()
+        if (!disabled) apply(restoring ? null : name)
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !locked && !e.nativeEvent.isComposing) cancel()
+      }}
+    >
+      <label className="gs-field">
+        调用标识
+        <Input
+          autoFocus
+          autoComplete="off"
+          spellCheck={false}
+          aria-label={'调用标识 ' + item.name}
+          placeholder="例如 gong-ju"
+          value={draft.value}
+          disabled={locked}
+          onChange={(e) => change(e.target.value)}
+        />
+      </label>
+      <div className={'gs-meta' + (invalid ? ' gs-alert' : '')}>{commandHint}</div>
+      {draft.error && (
+        <div className="gs-line gs-alert" role="alert">
+          {draft.error}
+          {draft.suggestion && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={locked}
+              onClick={() => change(draft.suggestion)}
+            >
+              改用 /{draft.suggestion}
+            </Button>
+          )}
+        </div>
+      )}
+      <div className="gs-line">
+        <span className="gs-fill gs-meta">
+          {!invalid && <code>/{name}</code>} {preview ? '安装后生效' : '保存后替换原标识'}，升级保留
+        </span>
+        {item.defaultName && (
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            disabled={locked || restoring}
+            onClick={() => change(item.defaultName)}
+          >
+            恢复默认
+          </Button>
+        )}
+        <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={cancel}>
+          取消
+        </Button>
+        <Button type="submit" size="sm" variant="primary" disabled={disabled}>
+          {preview ? '应用标识' : '保存标识'}
+        </Button>
+      </div>
+    </form>
   )
 }

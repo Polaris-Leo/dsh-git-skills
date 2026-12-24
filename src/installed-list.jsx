@@ -100,8 +100,8 @@ export function InstalledList({
   locked,
   inspect,
   checkUpdates,
-  removing,
-  confirm,
+  pending,
+  dismiss,
 }) {
   const tree = React.useMemo(() => installedTree(state.items, state.repoIds), [state])
   const saved = React.useMemo(
@@ -149,7 +149,7 @@ export function InstalledList({
       return (
         <>
           {node.items.map((i) => {
-            if (i.name === removing) stillVisible = true
+            if (i.name === pending) stillVisible = true
             return row(i, depth)
           })}
           {node.children.map((child) => (
@@ -184,8 +184,8 @@ export function InstalledList({
   })
   // An expanded detail can remain selected while a collapsed ancestor hides it.
   React.useEffect(() => {
-    if (removing && !stillVisible) confirm('')
-  }, [removing, stillVisible, confirm])
+    if (pending && !stillVisible) dismiss()
+  }, [pending, stillVisible, dismiss])
   return (
     <>
       {!!roots.length && (

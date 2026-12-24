@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
+import { check, Notice } from './git.js'
+import { standard, limit, command, validCommand, commandHint } from './call-name.js'
 
-const standard = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-const limit = 64
 const cut = (s, length) => s.slice(0, length).replace(/-+$/, '')
 const digest = (s) => createHash('sha256').update(s).digest('hex').slice(0, 10)
 
@@ -24,6 +24,50 @@ export const declaredName = (item) => item.originalName ?? item.name
 export const sameLocation = (installed, source, path) =>
   installed.source.url === source.url && installed.source.ref === source.ref && installed.path === path
 
+function availableName(base, used) {
+  if (!used.has(base)) return base
+  for (let n = 2; ; n++) {
+    const suffix = '-' + n
+    const name = cut(base, limit - suffix.length) + suffix
+    if (!used.has(name)) return name
+  }
+}
+
+// Copy only the binding, never the old snapshot, tree or invocation policy.
+export function binding(item) {
+  const { name, originalName, aliasBase, defaultName } = item
+  return {
+    name,
+    ...(originalName ? { originalName, aliasBase } : {}),
+    ...(defaultName ? { defaultName } : {}),
+  }
+}
+
+export function assertAvailable(name, used) {
+  if (!used.has(name)) return
+  const conflict = new Notice('/' + name + ' 已被占用，请换一个调用标识。')
+  conflict.suggestion = availableName(name, used)
+  throw conflict
+}
+
+export function withAlias(item, alias, used) {
+  const raw = declaredName(item)
+  const initial = item.defaultName ?? item.name
+  const name = alias === null ? initial : command(alias)
+  check(alias === null || validCommand(name), commandHint)
+  check(name !== item.name, '调用标识未改变。')
+  assertAvailable(name, used)
+  const next = { ...item, name, originalName: raw, aliasBase: callName(raw), defaultName: initial }
+  if (name === initial) {
+    delete next.defaultName
+    if (name === raw) {
+      delete next.originalName
+      delete next.aliasBase
+    }
+  }
+  return next
+}
+
 // A subdirectory narrows discovery, but paths are already relative to the Git root.
 // Preserve the installed binding even when the original collision no longer exists.
 export function allocateNames(items, source, installed, external) {
@@ -36,16 +80,11 @@ export function allocateNames(items, source, installed, external) {
   // scanGit uses Git tree order. Allocate before filtering or selecting in the UI.
   return items.map((item) => {
     const raw = declaredName(item)
-    if (standard.test(raw)) return item
     const old = installed.find((row) => sameLocation(row, source, item.path) && declaredName(row) === raw)
+    if (old) return { ...item, ...binding(old) }
+    if (standard.test(raw)) return item
     const base = callName(raw)
-    let name = old?.name ?? base
-    if (!old) {
-      for (let n = 2; used.has(name); n++) {
-        const suffix = '-' + n
-        name = cut(base, limit - suffix.length) + suffix
-      }
-    }
+    const name = availableName(base, used)
     used.add(name)
     return { ...item, originalName: raw, name, aliasBase: base }
   })
