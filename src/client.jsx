@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { InstalledList, Branch, repoName } from './installed-list.jsx'
 import { FeatureControls } from './feature-controls.jsx'
 import { UpdateReview } from './update-review.jsx'
 import { Diagnosis } from './diagnosis.jsx'
@@ -49,33 +50,6 @@ export function apply(ctx) {
 const empty = { url: '', ref: '', subdir: '' }
 const labels = { new: '可安装', same: '已安装', conflict: '名称冲突', update: '可更新', pending: '待核对' }
 const available = (i) => ['new', 'update'].includes(i.status)
-const repoName = (url) =>
-  url
-    .replace(/\/$/, '')
-    .split(/[/:\\]/)
-    .pop()
-    .replace(/\.git$/, '')
-
-function Branch() {
-  return (
-    <svg
-      aria-hidden="true"
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-    >
-      <circle cx="6" cy="5" r="2.5" />
-      <circle cx="18" cy="6" r="2.5" />
-      <circle cx="6" cy="19" r="2.5" />
-      <path d="M6 8v8m12-7.5c0 7-12 2-12 8" />
-    </svg>
-  )
-}
-
 function Panel({ connection }) {
   const [state, setState] = useState()
   const [form, setForm] = useState(null)
@@ -275,12 +249,6 @@ function Panel({ connection }) {
   )
   const items = state?.items || []
   const rows = scan?.batch ? [] : filterSkills(scan?.items || items, query)
-  const groups = new Map()
-  for (const item of rows) {
-    const key = JSON.stringify(item.source)
-    if (!groups.has(key)) groups.set(key, [])
-    groups.get(key).push(item)
-  }
   const choices = new Map(scan?.items.filter((i) => chosen.includes(i.path)).map((i) => [i.name, i.path]))
   const pickable = []
   for (const item of rows.filter(available)) {
@@ -305,7 +273,7 @@ function Panel({ connection }) {
       'primary',
     )
   }
-  function row(i) {
+  function row(i, depth = 0) {
     const key = scan ? i.path : i.name
     const opened = detail?.key === key
     const view = () => {
@@ -314,7 +282,7 @@ function Panel({ connection }) {
       else run('preview', { name: i.name, path: i.path, token: scan?.token }, (text) => show({ key, text }))
     }
     return (
-      <div className="gs-row" key={key}>
+      <div className="gs-row" key={key} style={depth ? { '--gs-depth': Math.min(depth, 5) } : undefined}>
         <div className="gs-line">
           {scan ? (
             <Checkbox
@@ -539,7 +507,7 @@ function Panel({ connection }) {
           )}
         </div>
       )}
-      {!scan?.batch && (!form || scan) && (scan?.items || items).length > 3 && (
+      {!scan?.batch && (!form || scan) && ((scan?.items || items).length > 3 || query) && (
         <Input
           type="search"
           value={query}
@@ -575,31 +543,24 @@ function Panel({ connection }) {
         </div>
       )}
       {scan?.batch ? null : scan ? (
-        <div className="gs-card">{rows.map(row)}</div>
+        <div className="gs-card">{rows.map((item) => row(item))}</div>
       ) : (
         !form &&
-        Array.from(groups, ([key, list]) => {
-          const { source } = list[0]
-          return (
-            <div className="gs-card" key={key}>
-              <div className="gs-repo">
-                <div className="gs-line">
-                  <Branch />
-                  <strong>{repoName(source.url)}</strong>
-                  <span className="gs-badge">{source.ref}</span>
-                  <span className="gs-fill" />
-                  {small('补装技能', () => inspect(source))}
-                  {small('检查此仓库', () => checkUpdates(list[0].name), false, 'outline')}
-                </div>
-                <div className="gs-meta">
-                  {source.url}
-                  {source.subdir && ' · ' + source.subdir}
-                </div>
-              </div>
-              {list.map(row)}
-            </div>
-          )
-        })
+        state &&
+        !!items.length && (
+          <InstalledList
+            state={state}
+            rows={rows}
+            query={query}
+            row={row}
+            small={small}
+            locked={locked}
+            inspect={inspect}
+            checkUpdates={checkUpdates}
+            removing={removing}
+            confirm={confirm}
+          />
+        )
       )}
       {query && !rows.length && <div className="gs-meta">没有匹配的技能。</div>}
     </section>
