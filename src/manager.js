@@ -5,6 +5,7 @@ import { mkdir, rm, readFile, writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { check, Notice, parseSkill, scanGit, sourceOf } from './git.js'
 import { features, setFeature, carryFeatures, clearFeatures } from './features.js'
+import { allocateNames, declaredName, sameLocation, strictNames } from './names.js'
 import { UpdateBatch } from './updates.js'
 import { detectProxy } from './proxy.js'
 
@@ -15,11 +16,12 @@ class CatalogUnavailable extends Notice {}
 const preview = (raw) => (raw.length > 65536 ? raw.slice(0, 65536) + '\n…（已截断）' : raw)
 
 function classify(item, source, installed, external) {
+  const location = installed.find((row) => sameLocation(row, source, item.path))
+  if (location && declaredName(location) !== declaredName(item)) return 'conflict'
   const old = installed.find((row) => row.name === item.name)
   if (external?.has(item.name)) return 'conflict'
   if (!old) return external ? 'new' : 'pending'
-  if (old.source.url !== source.url || old.source.ref !== source.ref || old.path !== item.path)
-    return 'conflict'
+  if (old !== location) return 'conflict'
   if (old.tree === item.tree) return 'same'
   return external ? 'update' : 'pending'
 }
@@ -216,7 +218,8 @@ export class Manager {
   }
 
   describe(token, { external, issues }) {
-    const { batch, source, commit, warnings, items } = this.lookup(token)
+    const scan = this.lookup(token)
+    const { batch, source, commit, warnings } = scan
     if (batch) {
       check(batch.complete, expired)
       return {
@@ -228,6 +231,12 @@ export class Manager {
         items: batch.describe(external),
       }
     }
+    // A partial catalog allows preview only. Pin the first complete assignment:
+    // a new conflict at install time must never silently change a shown command.
+    if (!scan.namesReady) {
+      scan.items = allocateNames(scan.items, source, this.state.items, external)
+      scan.namesReady = !!external
+    }
     return {
       token,
       source,
@@ -235,7 +244,7 @@ export class Manager {
       warnings,
       issues,
       catalogReady: external !== null,
-      items: items.map(({ files, ...item }) => ({
+      items: scan.items.map(({ files, ...item }) => ({
         ...item,
         status: classify(item, source, this.state.items, external),
       })),
@@ -333,6 +342,7 @@ export class Manager {
       if (action === 'scan') {
         check(this.pending.size < 4, '已有四份扫描结果，请关闭不需要的预览或等待过期。')
         const scan = await this.fetchSource(sourceOf(input), signal)
+        if (input.compatibleNames === false) strictNames(scan)
         const catalog = await this.previewCatalog(signal)
         const token = this.remember(scan)
         return this.describe(token, catalog)
@@ -375,6 +385,7 @@ export class Manager {
       if (action === 'install' || action === 'update') {
         const scan = this.lookup(input.token)
         const updating = action === 'update'
+        check(updating || scan.namesReady, '请先重新核对技能目录和调用标识。')
         check(scan.revision === input.revision && !!scan.batch === updating, expired)
         const keys = updating ? input.names : input.paths
         const max = updating ? scan.batch.entries.size : scan.items.length

@@ -1,3 +1,4 @@
+import { NameMapping } from './name-mapping.jsx'
 import * as React from 'react'
 import { Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
 import { Diagnosis } from './diagnosis.jsx'
@@ -99,6 +100,7 @@ export function UpdateReview({ scan, chosen, choose, small, locked, back, rechec
                 )}
                 {i.commit && small(open ? '收起' : '查看新版', () => preview(i, open))}
               </div>
+              <NameMapping item={i} />
               <div className="gs-meta">
                 {i.source.url} · {i.source.ref}
                 {i.path !== '.' && ' · ' + i.path}

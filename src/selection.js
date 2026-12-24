@@ -1,7 +1,10 @@
 export function filterSkills(items, query) {
   const q = query.trim().toLowerCase()
   return items.filter((i) =>
-    [i.name, i.description, i.path, i.source?.url].join(' ').toLowerCase().includes(q),
+    [i.name, i.originalName, '/' + i.name, i.description, i.path, i.source?.url]
+      .join(' ')
+      .toLowerCase()
+      .includes(q),
   )
 }
 

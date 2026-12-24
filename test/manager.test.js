@@ -128,7 +128,7 @@ test('reject unsafe trees and invalid policy but keep valid siblings', async (t)
   write('skills/f/SKILL.md', '---\nname: missing\n---')
   commit()
   const m = new Manager(dir)
-  const result = await m.run('scan', { url: repo })
+  const result = await m.run('scan', { url: repo, compatibleNames: false })
   assert.deepEqual(
     result.items.map((i) => i.name),
     ['beta'],
@@ -228,6 +228,8 @@ async function host(t, snapshot = async () => ({ complete: true, skills: [] })) 
   let request
   const ctx = {
     profileContext: { dir },
+    agents: { list: () => [] },
+    workingDirectory: {},
     on: () => {},
     skills: {
       snapshot,
@@ -929,4 +931,113 @@ test('display keys follow the profile and Git source rather than one installed s
   assert.notEqual(next.items[0].id, first.items[0].id)
   assert.equal(next.repoIds.alpha, id)
   assert(!readFileSync(join(dir, 'state.json'), 'utf8').includes(id))
+})
+
+test('compatibility maps names without changing source, aliases or capabilities on restart and update', async (t) => {
+  const { repo, dir, write, commit, skill, git } = fixture(t)
+  const raw = skill('MyTools').replace('Instructions for MyTools', 'First body')
+  write('A/SKILL.md', raw)
+  write('A/data/info.txt', 'asset')
+  write('B/SKILL.md', skill('my_tools'))
+  write('C/SKILL.md', skill('my-tools'))
+  write('D/SKILL.md', skill('my-tools-2'))
+  const tip = commit()
+  const external = new Set(['my-tools-3'])
+  let m = new Manager(dir, async () => external)
+  const open = () => m.run('scan', { url: repo })
+  const scan = await open()
+  const a = scan.items.find((i) => i.path === 'A'),
+    b = scan.items.find((i) => i.path === 'B')
+  assert.equal(a.originalName, 'MyTools')
+  assert.equal(a.name, 'my-tools-4')
+  assert.equal(b.name, 'my-tools-5')
+  assert.equal(scan.items.find((i) => i.path === 'C').name, 'my-tools')
+  assert.equal(await m.run('preview', { token: scan.token, path: 'A' }), raw)
+  await m.run('install', { token: scan.token, revision: m.state.revision, paths: ['A', 'B', 'C'] })
+  const [first] = m.state.items.filter((i) => i.name === a.name)
+  assert.equal(readFileSync(join(m.location(first.id), 'SKILL.md'), 'utf8'), raw)
+  assert.equal(readFileSync(join(m.location(first.id), 'data/info.txt'), 'utf8'), 'asset')
+  assert.equal(git('rev-parse', 'HEAD'), tip)
+  assert.equal(git('status', '--porcelain'), '')
+  const candidate = (await m.provider.list()).find((i) => i.name === a.name)
+  assert.equal(candidate.invocation.modelInvocable, false)
+  assert.equal((await m.provider.get(candidate)).content, 'First body')
+  assert.equal((await m.provider.get(candidate)).name, a.name)
+  await m.run('toggle', { revision: m.state.revision, name: a.name, enabled: false })
+  await m.run('remove', { revision: m.state.revision, name: b.name })
+  await m.run('remove', { revision: m.state.revision, name: 'my-tools' })
+  external.clear()
+  m = new Manager(dir, async () => external)
+  git('rm', '-qr', 'B', 'C', 'D')
+  write('A/SKILL.md', raw.replace('First', 'Second'))
+  commit()
+  const rescan = await open()
+  assert.equal(rescan.items.find((i) => i.path === 'A').name, a.name)
+  const update = await checkUpdates(m)
+  assert.equal(update.items[0].originalName, 'MyTools')
+  assert.equal(update.items[0].status, 'update')
+  const after = await m.run('update', { revision: m.state.revision, token: update.token, names: [a.name] })
+  assert.equal(after.items[0].name, a.name)
+  assert.equal(after.items[0].enabled, false)
+  assert.equal(after.items[0].originalName, 'MyTools')
+  assert.equal(await m.run('preview', { name: a.name }), raw.replace('First', 'Second'))
+  write('A/SKILL.md', skill('MY_TOOLS'))
+  commit()
+  assert.equal((await checkUpdates(m)).items[0].status, 'skipped')
+  const renamed = await open()
+  assert.equal(renamed.items.find((i) => i.path === 'A').status, 'conflict')
+  await assert.rejects(
+    m.run('install', { token: renamed.token, paths: ['A'], revision: m.state.revision }),
+    /冲突|同名|改名|名称/,
+  )
+  assert.equal(m.state.items.length, 1)
+})
+
+test('compatibility is optional, does not accept malformed manifests and keeps strict duplicate policy', async (t) => {
+  const { repo, dir, write, commit, skill } = fixture(t)
+  write('A/SKILL.md', skill('HTTPServer_API'))
+  write('B/SKILL.md', skill('中文工具'))
+  write('C/SKILL.md', skill('Foo').replace('name: Foo', 'name: [Foo]'))
+  write('D/SKILL.md', skill('alpha'))
+  write('E/SKILL.md', skill('A'.repeat(129)))
+  write('F/SKILL.md', skill('a\u202eb'))
+  write('G/SKILL.md', skill('Foo').replace('name: Foo', 'name: ""'))
+  commit()
+  const m = new Manager(dir)
+  const strict = await m.run('scan', { url: repo, compatibleNames: false })
+  assert.equal(strict.items.length, 3)
+  assert.equal(strict.warnings.length, 6)
+  await assert.rejects(m.run('install', { token: strict.token, paths: ['A'], revision: m.state.revision }))
+  const scan = await m.run('scan', { url: repo })
+  assert.equal(scan.warnings.length, 4)
+  assert.equal(scan.items.find((i) => i.path === 'A').name, 'http-server-api')
+  assert.match(scan.items.find((i) => i.path === 'B').name, /^skill-[a-f0-9]+$/)
+  assert.equal(scan.items.filter((i) => i.name === 'alpha').length, 2)
+})
+
+test('pending names avoid active local agent skills and never silently change on submit', async (t) => {
+  let complete = false
+  const taken = new Set(['foo-bar'])
+  const { ctx, call, rpc, repo, write, commit, dir } = await host(t, async ({ scope, cwd }) => {
+    if (!scope) return { complete: true, skills: [] }
+    assert.equal(cwd, '/test')
+    return { complete, skills: [...taken].map((name) => ({ name, provider: 'project' })) }
+  })
+  ctx.agents = { list: () => [{ session: 'active' }] }
+  ctx.workingDirectory = { get: () => '/test' }
+  write('Test/SKILL.md', '---\nname: Foo_Bar\ndescription: demo\n---\nTest')
+  commit()
+  const s = await call('scan', { url: repo })
+  assert.equal(s.catalogReady, false)
+  complete = true
+  const retry = await call('recheck', { token: s.token })
+  const item = retry.items.find((i) => i.path === 'Test')
+  assert.equal(item.name, 'foo-bar-2')
+  taken.add(item.name)
+  assert.equal((await rpc('install', { token: s.token, paths: ['Test'], revision: 'initial' })).ok, false)
+  assert.equal(new Manager(join(dir, 'git-skills')).state.items.length, 0)
+  assert.equal(
+    (await call('recheck', { token: s.token })).items.find((i) => i.path === 'Test').status,
+    'conflict',
+  )
 })

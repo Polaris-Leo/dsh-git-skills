@@ -1,3 +1,4 @@
+import { NameMapping } from './name-mapping.jsx'
 import * as React from 'react'
 import { InstalledList, Branch, repoName } from './installed-list.jsx'
 import { FeatureControls } from './feature-controls.jsx'
@@ -53,6 +54,7 @@ const available = (i) => ['new', 'update'].includes(i.status)
 function Panel({ connection }) {
   const [state, setState] = useState()
   const [form, setForm] = useState(null)
+  const [compatibleNames, setCompatibleNames] = useState(true)
   const [scan, setScan] = useState()
   const [chosen, choose] = useState([])
   const [progress, setProgress] = useState('')
@@ -188,7 +190,7 @@ function Panel({ connection }) {
   const inspect = (source) => {
     reset(source)
     checkProxy()
-    return run('scan', source, (result) => {
+    return run('scan', { ...source, compatibleNames }, (result) => {
       setScan(result)
       setForm(result.source)
     })
@@ -314,6 +316,10 @@ function Panel({ connection }) {
             />
           )}
         </div>
+        <NameMapping item={i} />
+        {i.status === 'conflict' && (
+          <div className="gs-meta">调用标识或安装路径已被占用，请核对原名和来源。已有技能不会被覆盖。</div>
+        )}
         <div className="gs-desc">{i.description}</div>
         <div className="gs-meta">
           {i.path === '.' ? '仓库根目录' : i.path}
@@ -441,6 +447,22 @@ function Panel({ connection }) {
             {input('subdir', '子目录', '整个仓库')}
           </div>
           <div className="gs-line">
+            <div className="gs-fill">
+              <strong>兼容非标准名称</strong>
+              <div className="gs-meta">
+                {compatibleNames
+                  ? '自动将 MyTools、my_tools 等转为 my-tools，重名时加数字后缀。保留原名和原文件。'
+                  : '仅扫描名称符合小写字母、数字和短横线规则的技能。已安装的技能不受影响。'}
+              </div>
+            </div>
+            <Switch
+              label="兼容非标准名称"
+              checked={compatibleNames}
+              disabled={locked}
+              onChange={setCompatibleNames}
+            />
+          </div>
+          <div className="gs-line">
             <div className="gs-meta gs-fill">支持 HTTPS、SSH 和本机 Git 仓库。请勿在地址中填写令牌。</div>
             {!!items.length && small('取消', () => reset(null))}
             <Button type="submit" variant="primary" size="sm" disabled={locked || !form.url.trim()}>
@@ -491,6 +513,14 @@ function Panel({ connection }) {
             找到 {scan.items.length} 个技能{scan.catalogReady ? '，' + updates + ' 个可更新' : ''}。这里只预览
             SKILL.md。请在源仓库核对该提交的脚本和依赖，只安装信任的内容。
           </div>
+          {scan.items.some((i) => i.originalName) && (
+            <div className="gs-meta">
+              {scan.items.filter((i) => i.originalName).length} 个名称已映射。
+              {scan.catalogReady
+                ? '安装后按显示的标识调用，后续更新会保留这个标识。'
+                : '目录尚未完整加载，调用标识将在核对后确定。'}
+            </div>
+          )}
           {scan.catalogReady === false && (
             <Diagnosis issues={scan.issues} retry={small('重新核对', recheck, false, 'outline')} />
           )}
@@ -517,7 +547,7 @@ function Panel({ connection }) {
             confirm((pending) => visibleRemoval(pending, items, value))
           }}
           aria-label="筛选技能"
-          placeholder="搜索名称、说明或路径"
+          placeholder="搜索原名、调用标识、说明或路径"
         />
       )}
       {scan && !scan.batch && (

@@ -168,11 +168,11 @@ export function parseSkill(raw) {
   const match = raw.match(/^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/)
   check(match, '缺少 YAML 元数据')
   const data = parse(match[1], { maxAliasCount: 0, logLevel: 'silent' })
-  const name = data?.name?.trim()
+  const name = typeof data?.name === 'string' ? data.name.trim() : ''
   const description = data?.description?.trim()
   check(
-    name && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && name.length <= 128,
-    '名称需由小写字母、数字和短横线组成',
+    name && name.length <= 128 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name),
+    'name 必须是 1 至 128 个字符的单行文本，不能含控制字符。',
   )
   check(description && description.length <= 4096, '缺少描述或描述过长')
   check(
