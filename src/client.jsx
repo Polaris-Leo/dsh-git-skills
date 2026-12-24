@@ -1,4 +1,4 @@
-import { NameMapping } from './name-mapping.jsx'
+import { NameMapping, NameEditor } from './name-mapping.jsx'
 import * as React from 'react'
 import { InstalledList, Branch, repoName } from './installed-list.jsx'
 import { FeatureControls } from './feature-controls.jsx'
@@ -66,6 +66,7 @@ function Panel({ connection }) {
   const [note, notify] = useState('')
   const [query, filter] = useState('')
   const [detail, show] = useState()
+  const [draft, edit] = useState(null)
   const [removing, confirm] = useState('')
   const [proxy, setProxy] = useState()
   const [proxyError, setProxyError] = useState('')
@@ -106,6 +107,7 @@ function Panel({ connection }) {
 
   function reset(source) {
     setForm(source)
+    edit(null)
     choose([])
     setScan(null)
     show(null)
@@ -140,7 +142,7 @@ function Panel({ connection }) {
       if (token) connection.rpc.call('/git-skills', 'discard', { token }).catch(() => {})
     }
   }
-  async function run(action, payload, done) {
+  async function run(action, payload, done, rejected) {
     setBusy(action)
     setFailedAction(action)
     fail('')
@@ -155,6 +157,7 @@ function Panel({ connection }) {
             })
       if (!response) return
       if (response.ok) await done(response.value)
+      else if (rejected && response.error?.code === 'git-skills/rejected') rejected(response.error)
       else if (['update', 'install'].includes(action) && Array.isArray(response.error?.details?.issues)) {
         choose([])
         setScan((prev) => ({
@@ -223,6 +226,7 @@ function Panel({ connection }) {
   function save(action, payload, message) {
     run(action, payload, (next) => {
       setState(next)
+      edit(null)
       confirm('')
       show(null)
       if (action === 'install' || action === 'update' || !next.items.length)
@@ -271,14 +275,41 @@ function Panel({ connection }) {
     return small(
       title || '安装所选',
       () => save('install', { token: scan.token, paths: chosen }, '已' + title + '技能。'),
-      !chosen.length,
+      !chosen.length || !!draft,
       'primary',
     )
   }
+  function applyName(item, alias) {
+    const target = scan ? { token: scan.token, path: item.path } : { id: item.id }
+    run(
+      scan ? 'setScanAlias' : 'rename',
+      { ...target, name: item.name, alias },
+      (next) => {
+        const updated = next.items.find((row) => (scan ? row.path === item.path : row.id === item.id))
+        if (scan) {
+          setScan(next)
+          choose((paths) =>
+            paths.filter((path) => next.items.some((row) => row.path === path && available(row))),
+          )
+        } else setState(next)
+        if (!filterSkills([updated], query).length) filter('/' + updated.name)
+        edit(null)
+        notify('/' + updated.name + (scan ? ' 将在安装后生效。' : ' 已保存，启停状态已保留。'))
+      },
+      (error) => {
+        edit(
+          (current) => current && { ...current, error: error.message, suggestion: error.details?.suggestion },
+        )
+        if (!error.details?.suggestion) fail(error.message)
+      },
+    )
+  }
+
   function row(i, depth = 0) {
     const key = scan ? i.path : i.name
     const opened = detail?.key === key
     const view = () => {
+      edit(null)
       confirm('')
       if (opened) show(null)
       else run('preview', { name: i.name, path: i.path, token: scan?.token }, (text) => show({ key, text }))
@@ -304,6 +335,15 @@ function Panel({ connection }) {
           )}
           {scan && <span className={'gs-badge gs-' + i.status}>{labels[i.status]}</span>}
           <span className="gs-fill" />
+          {(!scan || i.canRename) &&
+            draft?.key !== key &&
+            small('修改标识', () => {
+              show(null)
+              confirm('')
+              fail('')
+              notify('')
+              edit({ key, value: i.name })
+            })}
           {small(opened ? '收起' : '查看', view)}
           {!scan && (
             <Switch
@@ -317,8 +357,22 @@ function Panel({ connection }) {
           )}
         </div>
         <NameMapping item={i} />
+        {draft?.key === key && (
+          <NameEditor
+            item={i}
+            draft={draft}
+            edit={edit}
+            locked={locked}
+            preview={!!scan}
+            apply={(alias) => applyName(i, alias)}
+          />
+        )}
         {i.status === 'conflict' && (
-          <div className="gs-meta">调用标识或安装路径已被占用，请核对原名和来源。已有技能不会被覆盖。</div>
+          <div className="gs-meta">
+            {i.canRename
+              ? '调用标识已被占用，可修改标识后安装。'
+              : '调用标识或安装路径已被占用，请核对原名和来源。已有技能不会被覆盖。'}
+          </div>
         )}
         <div className="gs-desc">{i.description}</div>
         <div className="gs-meta">
@@ -406,7 +460,7 @@ function Panel({ connection }) {
           {error}{' '}
           {scan?.batch
             ? small('刷新列表', refresh)
-            : scan && ['install', 'preview', 'recheck'].includes(failedAction)
+            : scan && ['install', 'preview', 'recheck', 'setScanAlias'].includes(failedAction)
               ? small('重新扫描', () =>
                   run('list', {}, (next) => {
                     setState(next)
@@ -451,7 +505,7 @@ function Panel({ connection }) {
               <strong>兼容非标准名称</strong>
               <div className="gs-meta">
                 {compatibleNames
-                  ? '自动将 MyTools、my_tools 等转为 my-tools，重名时加数字后缀。保留原名和原文件。'
+                  ? '自动将 MyTools、my_tools 等转为 my-tools，重名时加数字后缀。可自行修改调用标识，保留原名和原文件。'
                   : '仅扫描名称符合小写字母、数字和短横线规则的技能。已安装的技能不受影响。'}
               </div>
             </div>
@@ -525,7 +579,7 @@ function Panel({ connection }) {
             <Diagnosis issues={scan.issues} retry={small('重新核对', recheck, false, 'outline')} />
           )}
           {new Set(scan.items.map((i) => i.name)).size < scan.items.length && (
-            <div className="gs-meta">同名技能只选一个，选择另一项将替换之前的选择。</div>
+            <div className="gs-meta">同名技能默认只选一个。可修改标识后同时安装。</div>
           )}
           {!!scan.warnings.length && (
             <details>
@@ -544,6 +598,7 @@ function Panel({ connection }) {
           onChange={(e) => {
             const value = e.target.value
             filter(value)
+            edit(null)
             confirm((pending) => visibleRemoval(pending, items, value))
           }}
           aria-label="筛选技能"
@@ -564,7 +619,7 @@ function Panel({ connection }) {
             }
           />
           <div className="gs-fill gs-meta">
-            已选 {chosen.length} 个
+            已选 {chosen.length} 个{draft && ' · 请先应用或取消标识修改'}
             {!!hidden.length && <span className="gs-hidden-count"> · {hidden.length} 个被筛选隐藏</span>}
           </div>
           {!!hidden.length &&
@@ -587,8 +642,11 @@ function Panel({ connection }) {
             locked={locked}
             inspect={inspect}
             checkUpdates={checkUpdates}
-            removing={removing}
-            confirm={confirm}
+            pending={removing || draft?.key}
+            dismiss={() => {
+              confirm('')
+              edit(null)
+            }}
           />
         )
       )}

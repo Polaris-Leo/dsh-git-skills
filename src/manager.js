@@ -5,7 +5,14 @@ import { mkdir, rm, readFile, writeFile } from 'node:fs/promises'
 import { join, dirname } from 'node:path'
 import { check, Notice, parseSkill, scanGit, sourceOf } from './git.js'
 import { features, setFeature, carryFeatures, clearFeatures } from './features.js'
-import { allocateNames, declaredName, sameLocation, strictNames } from './names.js'
+import {
+  allocateNames,
+  assertAvailable,
+  declaredName,
+  sameLocation,
+  strictNames,
+  withAlias,
+} from './names.js'
 import { UpdateBatch } from './updates.js'
 import { detectProxy } from './proxy.js'
 
@@ -17,7 +24,8 @@ const preview = (raw) => (raw.length > 65536 ? raw.slice(0, 65536) + '\n…（�
 
 function classify(item, source, installed, external) {
   const location = installed.find((row) => sameLocation(row, source, item.path))
-  if (location && declaredName(location) !== declaredName(item)) return 'conflict'
+  if (location && (location.name !== item.name || declaredName(location) !== declaredName(item)))
+    return 'conflict'
   const old = installed.find((row) => row.name === item.name)
   if (external?.has(item.name)) return 'conflict'
   if (!old) return external ? 'new' : 'pending'
@@ -62,25 +70,25 @@ export class Manager {
           })
       },
       get: async (candidate) => {
-        const item = this.current(candidate.locator)
+        const item = this.current(candidate.locator, candidate.name)
         if (!item) return
         try {
           const { content, metadata } = parseSkill(
             await readFile(join(this.location(item.id), 'SKILL.md'), 'utf8'),
           )
-          if (!this.current(item.id)) return
+          if (!this.current(item.id, candidate.name)) return
           return { ...candidate, content, metadata }
         } catch (error) {
-          if (this.current(item.id)) this.report(item, error)
+          if (this.current(item.id, candidate.name)) this.report(item, error)
           return undefined
         }
       },
     }
   }
 
-  current(id) {
+  current(id, name) {
     this.refresh()
-    return this.state.items.find((i) => i.id === id && i.enabled)
+    return this.state.items.find((i) => i.id === id && i.name === name && i.enabled)
   }
 
   report(item, error) {
@@ -205,7 +213,7 @@ export class Manager {
 
   async requireCatalog(signal) {
     const names = await this.external(signal)
-    if (!names) throw new CatalogUnavailable('DSH 技能目录暂不可用，未安装或更新任何技能。')
+    if (!names) throw new CatalogUnavailable('DSH 技能目录暂不可用，未安装或更新任何技能。调用标识未改变。')
     return names
   }
 
@@ -246,10 +254,35 @@ export class Manager {
       catalogReady: external !== null,
       items: scan.items.map(({ files, ...item }) => ({
         ...item,
+        canRename: !!external && !this.state.items.some((row) => sameLocation(row, source, item.path)),
         status: classify(item, source, this.state.items, external),
       })),
     }
   }
+
+  async setScanAlias(input, signal) {
+    const scan = this.lookup(input.token)
+    check(!scan.batch && scan.namesReady && scan.revision === input.revision, expired)
+    const { item } = this.candidate(scan, input.path)
+    check(item.name === input.name, expired)
+    check(
+      !this.state.items.some((row) => sameLocation(row, scan.source, item.path)),
+      '此位置已安装技能，请在已安装列表修改调用标识。',
+    )
+    const external = await this.requireCatalog(signal)
+    signal?.throwIfAborted()
+    this.refresh()
+    this.lookup(input.token)
+    const used = new Set(external)
+    for (const row of this.state.items) used.add(row.name)
+    for (const other of scan.items) used.add(other.name)
+    const next = withAlias(item, input.alias, used)
+    // A stale preview must never install a different command than the one it showed.
+    const items = scan.items.map((row) => (row === item ? next : row))
+    this.expire(input.token)
+    return this.describe(this.remember({ ...scan, items }), { external, issues: [] })
+  }
+
   async proxyEnabled() {
     try {
       const { enabled } = JSON.parse(await readFile(this.proxyFile, 'utf8'))
@@ -348,6 +381,7 @@ export class Manager {
         return this.describe(token, catalog)
       }
       check(input.revision === this.state.revision, stale)
+      if (action === 'setScanAlias') return await this.setScanAlias(input, signal)
       if (action === 'setFeature') {
         const lock = this.lock()
         try {
@@ -429,7 +463,14 @@ export class Manager {
         const target = items.find((i) => i.name === input.name)
         check(target, stale)
         if (action === 'remove') items = items.filter((i) => i !== target)
-        else {
+        else if (action === 'rename') {
+          check(target.id === input.id, stale)
+          const used = new Set(await this.requireCatalog(signal))
+          for (const row of items) used.add(row.name)
+          const next = withAlias(target, input.alias, used)
+          names.add(next.name)
+          items = items.map((row) => (row === target ? next : row))
+        } else {
           check(action === 'toggle' && typeof input.enabled === 'boolean', '无效操作。')
           items = items.map((i) => (i === target ? { ...i, enabled: input.enabled } : i))
         }
@@ -442,7 +483,11 @@ export class Manager {
         const version = this.registryVersion
         const external = await this.requireCatalog(signal)
         check(version === this.registryVersion, stale)
-        check(![...names].some((name) => external.has(name)), '技能与现有技能同名，请重新扫描。')
+        if (action === 'rename') {
+          const used = new Set(external)
+          for (const row of old) used.add(row.name)
+          for (const name of names) assertAvailable(name, used)
+        } else check(![...names].some((name) => external.has(name)), '技能与现有技能同名，请重新扫描。')
       }
       signal?.throwIfAborted()
       check(this.load().revision === input.revision, stale)
@@ -485,7 +530,12 @@ export function endpoint(manager, writable, lifetime) {
         error: {
           code: e instanceof Notice ? 'git-skills/rejected' : 'git-skills/internal',
           message: e instanceof Notice ? e.message : '操作失败，请检查仓库地址、文件格式及目录权限。',
-          details: e instanceof CatalogUnavailable ? { issues: e.issues } : {},
+          details:
+            e instanceof CatalogUnavailable
+              ? { issues: e.issues }
+              : e instanceof Notice && e.suggestion
+                ? { suggestion: e.suggestion }
+                : {},
         },
       }
     }

@@ -1,4 +1,4 @@
-import { declaredName } from './names.js'
+import { binding, declaredName } from './names.js'
 import { check, Notice } from './git.js'
 
 const sourceKey = ({ url, ref, subdir }) => JSON.stringify([url, ref, subdir])
@@ -48,11 +48,7 @@ export class UpdateBatch {
     for (const old of group) {
       const found = scan.items.find((i) => i.path === old.path && i.name === declaredName(old))
       // Never reallocate an installed command or mistake a normalized rename for an update.
-      const item =
-        found &&
-        (old.originalName
-          ? { ...found, name: old.name, originalName: old.originalName, aliasBase: old.aliasBase }
-          : found)
+      const item = found && { ...found, ...binding(old) }
       if (!item) {
         this.entries.set(old.name, { old, reason: '原位置未找到有效的同名技能，可能已改名、移动或被跳过。' })
       } else if (item.tree === old.tree) {
@@ -76,8 +72,7 @@ export class UpdateBatch {
 
   describe(external) {
     return Array.from(this.entries.values(), ({ old, item, commit, reason }) => ({
-      name: old.name,
-      ...(old.originalName ? { originalName: old.originalName, aliasBase: old.aliasBase } : {}),
+      ...binding(old),
       path: old.path,
       source: old.source,
       enabled: old.enabled,
