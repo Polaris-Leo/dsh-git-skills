@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync, renameSync, watchFile, unwatchFile } from 'node:fs'
 import { mkdir, rm, readFile, writeFile } from 'node:fs/promises'
@@ -274,6 +274,15 @@ export class Manager {
   list() {
     return {
       revision: this.state.revision,
+      // Keep local paths and repository URLs out of browser preference keys.
+      repoIds: Object.fromEntries(
+        this.state.items.map(({ name, source }) => [
+          name,
+          createHash('sha256')
+            .update(JSON.stringify([this.dir, source.url, source.ref, source.subdir || '']))
+            .digest('hex'),
+        ]),
+      ),
       items: this.state.items.map((item) => ({ ...item, ...features(this.dir, item) })),
     }
   }

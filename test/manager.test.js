@@ -893,3 +893,40 @@ test('rolled-back updates keep only the original preferences; bad preference pat
     assert.equal(m.load().revision, revision)
   }
 })
+
+test('display keys follow the profile and Git source rather than one installed snapshot', async (t) => {
+  const { repo, dir, write, commit } = fixture(t)
+  const install = async (profile, ref = 'HEAD', subdir = '') => {
+    const manager = new Manager(profile)
+    const s = await manager.run('scan', { url: repo, ref, subdir })
+    return manager.run('install', {
+      revision: manager.state.revision,
+      token: s.token,
+      paths: ['skills/a', 'skills/b'],
+    })
+  }
+  const first = await install(dir)
+  const id = first.repoIds.alpha
+  assert.equal(id, first.repoIds.beta)
+  assert.match(id, /^[a-f0-9]{64}$/)
+  assert.equal(new Manager(dir).list().repoIds.alpha, id)
+  assert.notEqual((await install(dir + '-other')).repoIds.alpha, id)
+  const m = new Manager(dir)
+  const source = first.items[0].source
+  m.state.items[0].source = { ...source, ref: 'main' }
+  assert.notEqual(m.list().repoIds.alpha, id)
+  m.state.items[0].source = { ...source, subdir: 'skills' }
+  assert.notEqual(m.list().repoIds.alpha, id)
+  write('skills/a/refs/help.txt', 'new snapshot')
+  commit()
+  const reloaded = new Manager(dir)
+  const scan = await reloaded.run('scan', { url: repo })
+  const next = await reloaded.run('install', {
+    revision: reloaded.state.revision,
+    token: scan.token,
+    paths: ['skills/a'],
+  })
+  assert.notEqual(next.items[0].id, first.items[0].id)
+  assert.equal(next.repoIds.alpha, id)
+  assert(!readFileSync(join(dir, 'state.json'), 'utf8').includes(id))
+})
