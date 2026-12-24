@@ -134,6 +134,26 @@
 .gs-panel .gs-actions {
   padding: 0 4px;
 }
+.gs-panel .gs-filters {
+  gap: 8px 12px;
+}
+.gs-panel .gs-filters > .gs-fill {
+  flex: 1 1 220px;
+}
+.gs-panel .gs-filters > .gs-fill > span {
+  box-sizing: border-box;
+  display: flex;
+  width: 100%;
+}
+.gs-panel .gs-disabled-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--dsw-alias-label-secondary);
+  user-select: none;
+}
 @container (max-width: 470px) {
   .gs-panel .gs-options {
     grid-template-columns: minmax(0, 1fr);

@@ -28,7 +28,7 @@ export function Branch() {
   )
 }
 
-function Disclosure({ node, open, locked, toggle, searching }) {
+function Disclosure({ node, open, locked, toggle, filtering }) {
   const repo = !!node.source
   const label = repo ? repoName(node.source.url) : node.label
   const title = repo
@@ -77,7 +77,7 @@ function Disclosure({ node, open, locked, toggle, searching }) {
       <strong>{label}</strong>
       {repo && <span className="gs-badge">{node.source.ref}</span>}
       <span className="gs-count">
-        {searching ? '匹配 ' : ''}
+        {filtering ? '匹配 ' : ''}
         {node.total} 个 · {node.enabled} 已启用
       </span>
     </button>
@@ -91,10 +91,13 @@ function visit(nodes, fn) {
   }
 }
 
+const noLayouts = new Map()
+
 export function InstalledList({
   state,
   rows,
   query,
+  disabledOnly,
   row,
   small,
   locked,
@@ -109,12 +112,15 @@ export function InstalledList({
     [tree],
   )
   const [edits, setEdits] = React.useState(new Map())
-  const [temporary, setTemporary] = React.useState(new Map())
-  const searching = !!query.trim()
-  React.useEffect(() => setTemporary(new Map()), [query])
-  const roots = searching ? filterTree(tree, new Set(rows.map((i) => i.name))) : tree
-  const changes = searching ? temporary : edits
-  const layout = (repo) => changes.get(repo.key) ?? (searching ? new Map() : saved.get(repo.key))
+  const [temporary, setTemporary] = React.useState({ query, disabledOnly, edits: new Map() })
+  const filtering = !!query.trim() || disabledOnly
+  const activeTemporary =
+    temporary.query === query && temporary.disabledOnly === disabledOnly ? temporary.edits : null
+  // Discard temporary folds when leaving a filter, even if we later return to the same query.
+  if (!activeTemporary) setTemporary({ query, disabledOnly, edits: noLayouts })
+  const roots = filtering ? filterTree(tree, new Set(rows.map((i) => i.name))) : tree
+  const changes = filtering ? (activeTemporary ?? noLayouts) : edits
+  const layout = (repo) => changes.get(repo.key) ?? (filtering ? noLayouts : saved.get(repo.key))
 
   function change(repos, fn) {
     const next = new Map(changes)
@@ -122,9 +128,9 @@ export function InstalledList({
       const paths = new Map(layout(repo))
       fn(repo, paths)
       next.set(repo.key, paths)
-      if (!searching) writeLayout(repo.storageId, paths)
+      if (!filtering) writeLayout(repo.storageId, paths)
     }
-    if (searching) setTemporary(next)
+    if (filtering) setTemporary({ query, disabledOnly, edits: next })
     else setEdits(next)
   }
 
@@ -133,14 +139,14 @@ export function InstalledList({
   const cards = roots.map((repo) => {
     const { source } = repo
     const paths = layout(repo)
-    const isOpen = (node) => expanded(node, paths, searching)
+    const isOpen = (node) => expanded(node, paths, filtering)
     const toggle = (node) => change([repo], (_, next) => next.set(node.path, !isOpen(node)))
     const header = (node) => (
       <Disclosure
         node={node}
         locked={locked}
         open={isOpen(node)}
-        searching={searching}
+        filtering={filtering}
         toggle={() => toggle(node)}
       />
     )
@@ -191,7 +197,8 @@ export function InstalledList({
       {!!roots.length && (
         <div className="gs-line gs-fold-tools">
           <span className="gs-meta gs-fill">
-            {roots.length} 个仓库{searching && ' · 匹配 ' + rows.length + ' 个技能'}
+            {roots.length} 个仓库
+            {filtering && ' · 匹配 ' + rows.length + (disabledOnly ? ' 个停用技能' : ' 个技能')}
           </span>
           {small('全部展开', () => all(true))}
           {small('全部收起', () => all(false))}

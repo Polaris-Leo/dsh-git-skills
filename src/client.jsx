@@ -65,6 +65,7 @@ function Panel({ connection }) {
   const [error, fail] = useState('')
   const [note, notify] = useState('')
   const [query, filter] = useState('')
+  const [disabledOnly, setDisabledOnly] = useState(false)
   const [detail, show] = useState()
   const [draft, edit] = useState(null)
   const [removing, confirm] = useState('')
@@ -112,6 +113,7 @@ function Panel({ connection }) {
     setScan(null)
     show(null)
     filter('')
+    setDisabledOnly(false)
     confirm('')
     fail('')
     notify('')
@@ -254,7 +256,13 @@ function Panel({ connection }) {
     </label>
   )
   const items = state?.items || []
-  const rows = scan?.batch ? [] : filterSkills(scan?.items || items, query)
+  const installedView = !form && !scan && !!state && !!items.length
+  const rows = scan?.batch ? [] : filterSkills(scan?.items || items, query, installedView && disabledOnly)
+  const showSearch =
+    !scan?.batch &&
+    (scan
+      ? scan.items.length > 3 || !!query
+      : !form && (items.length > 3 || !!query || (installedView && disabledOnly)))
   const choices = new Map(scan?.items.filter((i) => chosen.includes(i.path)).map((i) => [i.name, i.path]))
   const pickable = []
   for (const item of rows.filter(available)) {
@@ -428,7 +436,8 @@ function Panel({ connection }) {
         <div className="gs-fill">
           <h2>Git 技能管理器</h2>
           <div className="gs-meta">
-            当前配置已安装 {items.length} 个技能，{items.filter((i) => i.enabled).length} 个已启用
+            当前配置已安装 {items.length} 个技能，{items.filter((i) => i.enabled).length} 个已启用，
+            {items.filter((i) => !i.enabled).length} 个已停用
           </div>
         </div>
         {!form && !scan && small('刷新', refresh)}
@@ -600,19 +609,39 @@ function Panel({ connection }) {
           )}
         </div>
       )}
-      {!scan?.batch && (!form || scan) && ((scan?.items || items).length > 3 || query) && (
-        <Input
-          type="search"
-          value={query}
-          onChange={(e) => {
-            const value = e.target.value
-            filter(value)
-            edit(null)
-            confirm((pending) => visibleRemoval(pending, items, value))
-          }}
-          aria-label="筛选技能"
-          placeholder="搜索原名、调用标识、说明或路径"
-        />
+      {(showSearch || installedView) && (
+        <div className="gs-line gs-filters">
+          {showSearch && (
+            <div className="gs-fill">
+              <Input
+                type="search"
+                value={query}
+                onChange={(e) => {
+                  const value = e.target.value
+                  filter(value)
+                  edit(null)
+                  confirm((pending) => visibleRemoval(pending, items, value, disabledOnly))
+                }}
+                aria-label="筛选技能"
+                placeholder="搜索原名、调用标识、说明或路径"
+              />
+            </div>
+          )}
+          {installedView && (
+            <div className="gs-disabled-filter">
+              <span>只看已停用</span>
+              <Switch
+                label="只看已停用"
+                checked={disabledOnly}
+                onChange={(on) => {
+                  setDisabledOnly(on)
+                  edit(null)
+                  confirm((pending) => visibleRemoval(pending, items, query, on))
+                }}
+              />
+            </div>
+          )}
+        </div>
       )}
       {scan && !scan.batch && (
         <div className="gs-line gs-actions">
@@ -646,6 +675,7 @@ function Panel({ connection }) {
             state={state}
             rows={rows}
             query={query}
+            disabledOnly={disabledOnly}
             row={row}
             small={small}
             locked={locked}
@@ -659,7 +689,15 @@ function Panel({ connection }) {
           />
         )
       )}
-      {query && !rows.length && <div className="gs-meta">没有匹配的技能。</div>}
+      {!rows.length && (query || (installedView && disabledOnly)) && (
+        <div className="gs-meta">
+          {installedView && disabledOnly
+            ? query.trim()
+              ? '没有匹配的停用技能。'
+              : '没有已停用的技能。'
+            : '没有匹配的技能。'}
+        </div>
+      )}
     </section>
   )
 }
