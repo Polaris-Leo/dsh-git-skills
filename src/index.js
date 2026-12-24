@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { Manager, endpoint } from './manager.js'
 import { diagnoseCatalog } from './diagnostics.js'
 
-export const inject = ['profileContext', 'skills']
+export const inject = ['profileContext', 'skills', 'agents', 'workingDirectory']
 export function apply(ctx) {
   const manager = new Manager(join(ctx.profileContext.dir, 'git-skills'), async (signal) => {
     // A partial snapshot cannot rule out a collision. Retry only discovery, never the Git fetch.
@@ -13,10 +13,20 @@ export function apply(ctx) {
       try {
         if (wait) await delay(wait, undefined, { signal: stop })
         stop.throwIfAborted()
-        const { skills, complete } = await ctx.skills.snapshot({ signal: stop })
-        stop.throwIfAborted()
-        if (complete === true)
-          return new Set(skills.filter((s) => s.provider !== manager.provider.name).map((s) => s.name))
+        // Agent and project providers can expose commands absent from the global catalog.
+        const lookups = [{}]
+        for (const scope of ctx.agents.list()) {
+          if (ctx.workingDirectory.host?.(scope.session)) continue
+          lookups.push({ scope, cwd: ctx.workingDirectory.get(scope.session) })
+        }
+        const names = new Set()
+        for (const lookup of lookups) {
+          const { skills, complete } = await ctx.skills.snapshot({ ...lookup, signal: stop })
+          stop.throwIfAborted()
+          if (complete !== true) throw new Error('incomplete')
+          for (const skill of skills) if (skill.provider !== manager.provider.name) names.add(skill.name)
+        }
+        return names
       } catch {
         signal?.throwIfAborted()
         if (timeout.aborted) break
