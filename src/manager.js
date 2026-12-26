@@ -13,6 +13,7 @@ import {
   strictNames,
   withAlias,
 } from './names.js'
+import { projectUpdate } from './project-links.js'
 import { UpdateBatch } from './updates.js'
 import { detectProxy } from './proxy.js'
 
@@ -20,6 +21,12 @@ const stale = '列表已改变，请刷新后重试。'
 const expired = '扫描已过期，请重新扫描。'
 const provider = 'git-skills'
 class CatalogUnavailable extends Notice {}
+class NameConflict extends Notice {
+  constructor(name) {
+    super('/' + name + ' 出现同名冲突，本次未保存。请检查项目链接和其他技能源后重新核对。')
+    this.conflict = name
+  }
+}
 const preview = (raw) => (raw.length > 65536 ? raw.slice(0, 65536) + '\n…（已截断）' : raw)
 
 function classify(item, source, installed, external) {
@@ -27,7 +34,7 @@ function classify(item, source, installed, external) {
   if (location && (location.name !== item.name || declaredName(location) !== declaredName(item)))
     return 'conflict'
   const old = installed.find((row) => row.name === item.name)
-  if (external?.has(item.name)) return 'conflict'
+  if (external?.has(item.name) && !projectUpdate(external, old)) return 'conflict'
   if (!old) return external ? 'new' : 'pending'
   if (old !== location) return 'conflict'
   if (old.tree === item.tree) return 'same'
@@ -193,7 +200,7 @@ export class Manager {
       this.refresh()
       this.lookup(token)
       if (!batch.complete) return { token, more: true, done: batch.done, total: batch.groups.length }
-      return this.describe(token, await this.previewCatalog(signal))
+      return this.describe(token, await this.previewCatalog(signal, { batch }))
     } catch (error) {
       this.expire(token)
       throw error
@@ -211,14 +218,23 @@ export class Manager {
     return { item, objects: scan.objects, source: scan.source, commit: scan.commit }
   }
 
-  async requireCatalog(signal) {
-    const names = await this.external(signal)
+  async requireCatalog(signal, targets) {
+    const names = await this.external(signal, targets)
     if (!names) throw new CatalogUnavailable('DSH 技能目录暂不可用，未安装或更新任何技能。调用标识未改变。')
     return names
   }
 
-  async previewCatalog(signal) {
-    const external = await this.external(signal)
+  updateTargets(scan) {
+    if (scan.batch) return [...scan.batch.entries.values()].filter((e) => e.item).map((e) => e.old)
+    return this.state.items.filter((old) =>
+      scan.items.some(
+        (item) => sameLocation(old, scan.source, item.path) && declaredName(old) === declaredName(item),
+      ),
+    )
+  }
+
+  async previewCatalog(signal, scan) {
+    const external = await this.external(signal, this.updateTargets(scan))
     const issues = external ? [] : await this.diagnose(signal)
     signal?.throwIfAborted()
     this.refresh()
@@ -252,11 +268,15 @@ export class Manager {
       warnings,
       issues,
       catalogReady: external !== null,
-      items: scan.items.map(({ files, ...item }) => ({
-        ...item,
-        canRename: !!external && !this.state.items.some((row) => sameLocation(row, source, item.path)),
-        status: classify(item, source, this.state.items, external),
-      })),
+      items: scan.items.map(({ files, ...item }) => {
+        const status = classify(item, source, this.state.items, external)
+        return {
+          ...item,
+          canRename: !!external && !this.state.items.some((row) => sameLocation(row, source, item.path)),
+          status,
+          ...(status === 'update' && external.has(item.name) ? { projectLink: true } : {}),
+        }
+      }),
     }
   }
 
@@ -269,7 +289,7 @@ export class Manager {
       !this.state.items.some((row) => sameLocation(row, scan.source, item.path)),
       '此位置已安装技能，请在已安装列表修改调用标识。',
     )
-    const external = await this.requireCatalog(signal)
+    const external = await this.requireCatalog(signal, this.updateTargets(scan))
     signal?.throwIfAborted()
     this.refresh()
     this.lookup(input.token)
@@ -369,14 +389,14 @@ export class Manager {
       this.refresh()
       if (action === 'updates') return await this.updates(input, signal)
       if (action === 'recheck') {
-        this.lookup(input.token)
-        return this.describe(input.token, await this.previewCatalog(signal))
+        const scan = this.lookup(input.token)
+        return this.describe(input.token, await this.previewCatalog(signal, scan))
       }
       if (action === 'scan') {
         check(this.pending.size < 4, '已有四份扫描结果，请关闭不需要的预览或等待过期。')
         const scan = await this.fetchSource(sourceOf(input), signal)
         if (input.compatibleNames === false) strictNames(scan)
-        const catalog = await this.previewCatalog(signal)
+        const catalog = await this.previewCatalog(signal, scan)
         const token = this.remember(scan)
         return this.describe(token, catalog)
       }
@@ -424,12 +444,14 @@ export class Manager {
         const keys = updating ? input.names : input.paths
         const max = updating ? scan.batch.entries.size : scan.items.length
         check(Array.isArray(keys) && keys.length && keys.length <= max, '请选择要安装或更新的技能。')
-        const external = await this.requireCatalog(signal)
-        for (const key of keys) {
-          const { item, objects, source, commit } = this.candidate(scan, key)
+        const selected = keys.map((key) => this.candidate(scan, key))
+        const targets = old.filter((row) => selected.some(({ item }) => item.name === row.name))
+        const external = await this.requireCatalog(signal, targets)
+        for (const { item, objects, source, commit } of selected) {
           check(!names.has(item.name), '请选择有效且名称不重复的技能。')
           names.add(item.name)
           const status = classify(item, source, old, external)
+          if (status === 'conflict') throw new NameConflict(item.name)
           check(status === 'update' || (!updating && status === 'new'), '技能已安装或与现有技能同名。')
           const id = randomUUID()
           const dir = this.location(id)
@@ -481,13 +503,19 @@ export class Manager {
       // the final version check and the synchronous atomic rename.
       if (names.size) {
         const version = this.registryVersion
-        const external = await this.requireCatalog(signal)
+        const targets = action === 'rename' ? [] : old.filter((row) => names.has(row.name))
+        const external = await this.requireCatalog(signal, targets)
         check(version === this.registryVersion, stale)
         if (action === 'rename') {
           const used = new Set(external)
           for (const row of old) used.add(row.name)
           for (const name of names) assertAvailable(name, used)
-        } else check(![...names].some((name) => external.has(name)), '技能与现有技能同名，请重新扫描。')
+        } else {
+          for (const name of names) {
+            const previous = old.find((i) => i.name === name)
+            if (external.has(name) && !projectUpdate(external, previous, true)) throw new NameConflict(name)
+          }
+        }
       }
       signal?.throwIfAborted()
       check(this.load().revision === input.revision, stale)
@@ -533,9 +561,11 @@ export function endpoint(manager, writable, lifetime) {
           details:
             e instanceof CatalogUnavailable
               ? { issues: e.issues }
-              : e instanceof Notice && e.suggestion
-                ? { suggestion: e.suggestion }
-                : {},
+              : e instanceof NameConflict
+                ? { conflict: e.conflict }
+                : e instanceof Notice && e.suggestion
+                  ? { suggestion: e.suggestion }
+                  : {},
         },
       }
     }

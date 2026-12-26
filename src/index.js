@@ -1,11 +1,12 @@
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { occupiedNames } from './project-links.js'
 import { Manager, endpoint } from './manager.js'
 import { diagnoseCatalog } from './diagnostics.js'
 
 export const inject = ['profileContext', 'skills', 'agents', 'workingDirectory']
 export function apply(ctx) {
-  const manager = new Manager(join(ctx.profileContext.dir, 'git-skills'), async (signal) => {
+  const manager = new Manager(join(ctx.profileContext.dir, 'git-skills'), async (signal, targets = []) => {
     // A partial snapshot cannot rule out a collision. Retry only discovery, never the Git fetch.
     const timeout = AbortSignal.timeout(3000)
     const stop = signal ? AbortSignal.any([signal, timeout]) : timeout
@@ -19,14 +20,15 @@ export function apply(ctx) {
           if (ctx.workingDirectory.host?.(scope.session)) continue
           lookups.push({ scope, cwd: ctx.workingDirectory.get(scope.session) })
         }
-        const names = new Set()
+        const views = []
         for (const lookup of lookups) {
-          const { skills, complete } = await ctx.skills.snapshot({ ...lookup, signal: stop })
+          const options = { ...lookup, signal: stop }
+          const { skills, complete } = await ctx.skills.snapshot(options)
           stop.throwIfAborted()
           if (complete !== true) throw new Error('incomplete')
-          for (const skill of skills) if (skill.provider !== manager.provider.name) names.add(skill.name)
+          views.push({ options, skills })
         }
-        return names
+        return await occupiedNames(ctx.skills, views, manager.provider, targets, stop)
       } catch {
         signal?.throwIfAborted()
         if (timeout.aborted) break

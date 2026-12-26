@@ -2,7 +2,7 @@ import { NameMapping, NameEditor } from './name-mapping.jsx'
 import * as React from 'react'
 import { InstalledList, Branch, repoName } from './installed-list.jsx'
 import { FeatureControls } from './feature-controls.jsx'
-import { UpdateReview } from './update-review.jsx'
+import { ProjectLinkNotice, UpdateReview } from './update-review.jsx'
 import { Diagnosis } from './diagnosis.jsx'
 import { filterSkills, replacementNotice, splitSelection, updateNames, visibleRemoval } from './selection.js'
 import { useState, useEffect } from 'react'
@@ -160,14 +160,24 @@ function Panel({ connection }) {
       if (!response) return
       if (response.ok) await done(response.value)
       else if (rejected && response.error?.code === 'git-skills/rejected') rejected(response.error)
-      else if (['update', 'install'].includes(action) && Array.isArray(response.error?.details?.issues)) {
+      else if (['update', 'install'].includes(action) && response.error?.details?.conflict) {
+        const name = response.error.details.conflict
+        const blocked = (item) => item.name === name && available(item)
+        const keys = new Set(scan.items.filter(blocked).map((i) => (scan.batch ? i.name : i.path)))
+        choose((selected) => selected.filter((key) => !keys.has(key)))
+        setScan({
+          ...scan,
+          items: scan.items.map((i) => (blocked(i) ? { ...i, status: 'conflict', projectLink: false } : i)),
+        })
+        notify(response.error.message)
+      } else if (['update', 'install'].includes(action) && Array.isArray(response.error?.details?.issues)) {
         choose([])
         setScan((prev) => ({
           ...prev,
           retrySelection: payload.names,
           catalogReady: false,
           issues: response.error.details.issues,
-          items: prev.items.map((i) => (available(i) ? { ...i, status: 'pending' } : i)),
+          items: prev.items.map((i) => (available(i) ? { ...i, status: 'pending', projectLink: false } : i)),
         }))
         notify(response.error.message)
       } else fail(response.error?.message || '请求未完成，请检查插件是否已启用。')
@@ -217,8 +227,10 @@ function Panel({ connection }) {
     run('recheck', { token: scanToken }, (result) => {
       if (result.batch) {
         const availableNames = updateNames(result)
-        setScan(result.catalogReady ? result : { ...result, retrySelection: scan.retrySelection })
-        choose(scan.retrySelection?.filter((name) => availableNames.includes(name)) ?? availableNames)
+        const retrySelection =
+          scan.retrySelection ?? (scan.catalogReady && updateNames(scan).length ? chosen : undefined)
+        setScan(result.catalogReady ? result : { ...result, retrySelection })
+        choose(retrySelection?.filter((name) => availableNames.includes(name)) ?? availableNames)
       } else {
         setScan(result)
         choose((paths) => paths.filter((path) => result.items.some((i) => i.path === path && available(i))))
@@ -384,6 +396,7 @@ function Panel({ connection }) {
             apply={(alias) => applyName(i, alias)}
           />
         )}
+        {i.projectLink && <ProjectLinkNotice />}
         {i.status === 'conflict' && (
           <div className="gs-meta">
             {i.canRename
@@ -574,6 +587,9 @@ function Panel({ connection }) {
             <strong>{repoName(form.url)}</strong>
             <code title={scan.commit}>{scan.commit.slice(0, 8)}</code>
             <span className="gs-fill" />
+            {scan.catalogReady &&
+              scan.items.some((i) => i.status === 'conflict') &&
+              small('重新核对同名项', recheck, !!draft)}
             {small('修改来源', () => reset(form))}
             {!!items.length && small('返回列表', () => reset(null))}
           </div>
