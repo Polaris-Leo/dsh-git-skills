@@ -54,13 +54,21 @@ export function updateNames(result) {
 
 export function afterSaveConflict(scan, chosen, details, query) {
   const errors = new Map((details.conflicts ?? [details]).map((error) => [error.conflict, error]))
+  const submitted = new Set(chosen)
   const blocked = []
   const items = scan.items.map((item) => {
     const error = errors.get(item.name)
     if (!error || (item.status !== 'update' && item.status !== 'new')) return item
-    const { occupants, suggestion } = error
-    blocked.push(item)
-    return { ...item, status: 'conflict', projectLink: false, occupants, suggestion }
+    // All siblings are blocked, but only the submitted path gets the retry.
+    const retry = scan.batch || submitted.has(item.path)
+    if (retry) blocked.push(item)
+    return {
+      ...item,
+      status: 'conflict',
+      projectLink: false,
+      occupants: error.occupants,
+      suggestion: retry ? error.suggestion : undefined,
+    }
   })
   const keys = new Set(blocked.map((i) => (scan.batch ? i.name : i.path)))
   if (!scan.batch && query && filterSkills(blocked, query).length < blocked.length) {
@@ -69,17 +77,50 @@ export function afterSaveConflict(scan, chosen, details, query) {
   return { scan: { ...scan, items }, chosen: chosen.filter((key) => !keys.has(key)), query }
 }
 
+function hiddenCount(conflicts, visible) {
+  return splitSelection(
+    conflicts.map((i) => i.path),
+    visible,
+  ).hidden.length
+}
+
+export function installSuggestions(scan, visible) {
+  if (!scan?.catalogReady || scan.batch) return null
+  // Same-name candidates may all be individually installable. Treat the
+  // whole group as one choice irrespective of the active search.
+  const counts = new Map()
+  for (const item of scan.items) {
+    if (item.status === 'new') counts.set(item.name, (counts.get(item.name) ?? 0) + 1)
+  }
+  const conflicts = scan.items.filter(
+    (i) =>
+      i.canRename &&
+      !i.updateFrom &&
+      ((i.status === 'conflict' && i.suggestion) || (i.status === 'new' && counts.get(i.name) > 1)),
+  )
+  return conflicts.length ? { conflicts, hidden: hiddenCount(conflicts, visible) } : null
+}
+
+export function afterScanSuggestions(result, chosen, conflicts) {
+  const before = new Map(conflicts.map((i) => [i.path, i.name]))
+  const selected = new Set(chosen)
+  const next = []
+  let renamed = 0
+  for (const item of result.items) {
+    if (item.status !== 'new' && item.status !== 'update') continue
+    if (item.status === 'new' && before.has(item.path)) {
+      if (before.get(item.path) !== item.name) renamed++
+    } else if (!selected.has(item.path)) continue
+    next.push(item.path)
+  }
+  return { chosen: next, renamed }
+}
+
 export function updateSuggestions(scan, visible) {
   if (!scan?.catalogReady) return null
   const conflicts = scan.items.filter((i) => i.status === 'conflict' && i.updateFrom && i.suggestion)
   if (conflicts.length < 2) return null
-  const hidden = scan.batch
-    ? 0
-    : splitSelection(
-        conflicts.map((i) => i.path),
-        visible,
-      ).hidden.length
-  return { conflicts, hidden }
+  return { conflicts, hidden: scan.batch ? 0 : hiddenCount(conflicts, visible) }
 }
 
 // A batch can include several repositories with the same path. The installed

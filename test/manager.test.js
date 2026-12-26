@@ -2000,3 +2000,181 @@ test('both save checks report every late conflict for one bulk retry without fet
   const updated = await m.run('update', { revision, token: next.token, names: ['alpha-2', 'beta-3'] })
   assert.ok(updated.items.every((i) => i.commit === commit))
 })
+
+test('install suggestions keep active and inactive snapshots and bind new aliases through updates', async (t) => {
+  const old = fixture(t),
+    f = fixture(t)
+  const m = new Manager(old.dir)
+  const installed = await installPair(m, old.repo)
+  const { revision } = await m.run('toggle', { name: 'beta', enabled: false, revision: installed.revision })
+  const before = m.load()
+  f.write('skills/a/SKILL.md', f.skill('alpha') + ' other')
+  f.write('reserve/SKILL.md', f.skill('alpha-2'))
+  const pinned = f.commit()
+  const paths = ['skills/a', 'skills/b']
+  const { items, token } = await m.run('scan', { url: f.repo })
+  assert.deepEqual(
+    items.filter((i) => i.canRename && i.status === 'conflict').map((i) => i.suggestion),
+    ['alpha-3', 'beta-2'],
+  )
+  const until = m.lookup(token).until
+  f.write('skills/a/SKILL.md', f.skill('alpha') + ' latest')
+  const latest = f.commit()
+  let reads = 0
+  m.external = async () => {
+    reads++
+    return new Set(['alpha-3'])
+  }
+  const next = await m.run('applyScanSuggestions', { token, revision, paths })
+  assert.equal(reads, 1)
+  assert.equal(m.lookup(next.token).until, until)
+  assert.deepEqual(m.load(), before)
+  await assert.rejects(m.run('install', { token, revision, paths }), /过期/)
+  const saved = await m.run('install', { token: next.token, revision, paths })
+  assert.equal(saved.items.length, 4)
+  for (const i of before.items) {
+    assert.deepEqual(
+      m.load().items.find((row) => row.id === i.id),
+      i,
+    )
+    assert.equal(await m.run('preview', { name: i.name }), old.skill(i.name))
+  }
+  for (const [alias, name] of [
+    ['alpha-4', 'alpha'],
+    ['beta-2', 'beta'],
+  ]) {
+    const row = saved.items.find((i) => i.name === alias)
+    assert.equal(row.commit, pinned)
+    assert.equal(row.originalName, name)
+    assert.equal(row.defaultName, name)
+    assert.equal(row.enabled, true)
+  }
+  const restarted = new Manager(old.dir)
+  assert.equal(await restarted.run('preview', { name: 'alpha-4' }), f.skill('alpha') + ' other')
+  const update = await checkUpdates(restarted)
+  const result = await restarted.run('update', {
+    token: update.token,
+    revision: saved.revision,
+    names: ['alpha-4'],
+  })
+  assert.equal(result.items.find((i) => i.name === 'alpha-4').commit, latest)
+  assert.equal(await restarted.run('preview', { name: 'alpha' }), old.skill('alpha'))
+})
+
+test('install suggestions reserve a duplicate group for its selected path or the first path', async (t) => {
+  const f = fixture(t)
+  f.write('skills/c/SKILL.md', f.skill('alpha'))
+  f.write('skills/d/SKILL.md', f.skill('alpha'))
+  f.write('skills/e/SKILL.md', f.skill('alpha-2'))
+  f.commit()
+  const m = new Manager(f.dir)
+  const revision = m.state.revision
+  const paths = ['skills/d', 'skills/c', 'skills/a']
+  for (const chosen of [[], ['skills/d']]) {
+    const { token } = await m.run('scan', { url: f.repo })
+    const next = await m.run('applyScanSuggestions', { token, revision, paths, chosen })
+    const names = new Map(next.items.map((i) => [i.path, i.name]))
+    assert.equal(names.get(chosen[0] ?? 'skills/a'), 'alpha')
+    assert.deepEqual(paths.map((p) => names.get(p)).sort(), ['alpha', 'alpha-3', 'alpha-4'])
+    assert.equal(names.get('skills/b'), 'beta')
+    assert.equal(names.get('skills/e'), 'alpha-2')
+    if (chosen.length) {
+      const result = await m.run('install', { token: next.token, revision, paths })
+      assert.equal(result.items.length, 3)
+      assert.equal(result.items.find((i) => i.name === 'alpha').path, chosen[0])
+    }
+  }
+})
+
+test('install suggestions recover late collisions without a refetch and keep a released name', async (t) => {
+  const f = fixture(t)
+  const m = new Manager(f.dir)
+  const { token } = await m.run('scan', { url: f.repo })
+  m.fetchSource = async () => assert.fail('must reuse preview')
+  const input = { token, revision: m.state.revision, paths: ['skills/a', 'skills/b'] }
+  const external = new Set(['alpha', 'beta'])
+  let reads = 0
+  m.external = async () => (++reads === 1 ? new Set() : external)
+  const signal = new AbortController().signal
+  const rpc = endpoint(m, () => true, signal)
+  const failed = await rpc('install', input, signal, { principal: { kind: 'owner' } })
+  assert.equal(failed.ok, false)
+  assert.deepEqual(
+    failed.error.details.conflicts.map((i) => i.suggestion),
+    ['alpha-2', 'beta-2'],
+  )
+  assert.deepEqual(m.load().items, [])
+  assert.deepEqual(readdirSync(join(f.dir, 'snapshots')), [])
+  external.delete('alpha')
+  external.add('beta-2')
+  const next = await m.run('applyScanSuggestions', input)
+  const saved = await m.run('install', { ...input, token: next.token })
+  assert.deepEqual(
+    saved.items.map((i) => i.name),
+    ['alpha', 'beta-3'],
+  )
+})
+
+test('applying one recommendation respects the displayed suffix for that exact path', async (t) => {
+  const f = fixture(t)
+  f.write('skills/c/SKILL.md', f.skill('alpha'))
+  f.commit()
+  const m = new Manager(f.dir, async () => new Set(['alpha']))
+  const scan = await m.run('scan', { url: f.repo })
+  const target = scan.items.find((i) => i.path === 'skills/c')
+  assert.equal(target.suggestion, 'alpha-3')
+  const edited = await m.run('applyScanSuggestions', {
+    revision: m.state.revision,
+    token: scan.token,
+    paths: [target.path],
+  })
+  assert.equal(edited.items.find((i) => i.path === target.path).name, target.suggestion)
+  assert.equal(edited.items.find((i) => i.path === 'skills/a').name, 'alpha')
+})
+
+test('late occupation reserves suggestions in scan order even when only the last duplicate was submitted', async (t) => {
+  const f = fixture(t)
+  f.write('skills/c/SKILL.md', f.skill('alpha'))
+  f.write('skills/d/SKILL.md', f.skill('alpha'))
+  f.commit()
+  const m = new Manager(f.dir)
+  const { token } = await m.run('scan', { url: f.repo })
+  const input = { token, revision: m.state.revision, paths: ['skills/d'] }
+  m.external = async () => new Set(['alpha'])
+  await assert.rejects(m.run('install', input), (e) => e.details?.suggestion === 'alpha-4')
+  const next = await m.run('applyScanSuggestions', input)
+  assert.deepEqual(
+    next.items.filter((i) => i.name !== 'beta').map((i) => i.name),
+    ['alpha', 'alpha', 'alpha-4'],
+  )
+  const saved = await m.run('install', { ...input, token: next.token })
+  assert.deepEqual(
+    saved.items.map((i) => i.path),
+    input.paths,
+  )
+})
+
+test('install suggestions reject invalid or installed paths and incomplete catalogs atomically', async (t) => {
+  const f = fixture(t)
+  const m = new Manager(f.dir)
+  const { revision } = await installPair(m, f.repo)
+  f.write('skills/a/next.md', 'update')
+  f.write('skills/b/SKILL.md', f.skill('changed'))
+  f.write('skills/c/SKILL.md', f.skill('gamma'))
+  f.commit()
+  const taken = new Set(['alpha', 'changed', 'gamma'])
+  m.external = async () => taken
+  const batch = await checkUpdates(m)
+  const scan = await m.run('scan', { url: f.repo })
+  const apply = (paths, token = scan.token) => m.run('applyScanSuggestions', { token, revision, paths })
+  for (const path of ['skills/c', 'unknown', 'skills/a', 'skills/b']) {
+    await assert.rejects(apply(['skills/c', path]))
+  }
+  await assert.rejects(apply(['skills/c'], batch.token))
+  m.external = async () => null
+  await assert.rejects(apply(['skills/c']), /目录/)
+  m.external = async () => taken
+  assert.deepEqual((await m.run('recheck', { token: scan.token })).items, scan.items)
+  m.lookup(scan.token).until = Date.now() - 1
+  await assert.rejects(apply(['skills/c']), /过期/)
+})

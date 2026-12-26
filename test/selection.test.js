@@ -2,11 +2,13 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   afterSaveConflict,
+  afterScanSuggestions,
   afterUpdateAlias,
   afterUpdateAliases,
   enabledUpdateChoice,
   enabledUpdateNames,
   filterSkills,
+  installSuggestions,
   noEnabledUpdates,
   replacementNotice,
   replacementPath,
@@ -434,7 +436,7 @@ test('simultaneous save conflicts mark every affected alias and expose bulk retr
   assert.deepEqual(chosen, ['alpha-2', 'beta', 'keep'])
 })
 
-test('a scan reveals all hidden save conflicts but reserves bulk rename for upgrades only', () => {
+test('a scan reveals hidden save conflicts but keeps installation and upgrade targets separate', () => {
   const scan = {
     catalogReady: true,
     items: [
@@ -455,8 +457,66 @@ test('a scan reveals all hidden save conflicts but reserves bulk rename for upgr
   )
   assert.equal(result.scan.items[1].canRename, true)
   assert.equal(updateSuggestions(result.scan, result.scan.items), null)
+  assert.deepEqual(installSuggestions(result.scan, []), { conflicts: [result.scan.items[1]], hidden: 1 })
   const single = afterSaveConflict(scan, chosen, late('alpha'), 'other')
   assert.equal(single.query, '/alpha')
   assert.deepEqual(single.chosen, paths('beta', 'keep'))
   assert.equal(afterSaveConflict(scan, chosen, late('alpha'), 'ALPHA').query, 'ALPHA')
+})
+
+test('install suggestions include hidden duplicate paths, not updates, reused locations or unrelated new rows', () => {
+  const first = item('tools', { path: 'a', status: 'new', canRename: true })
+  const second = { ...first, path: 'b' }
+  const external = item('host', { status: 'conflict', canRename: true, suggestion: 'host-2' })
+  const scan = {
+    catalogReady: true,
+    items: [
+      first,
+      second,
+      external,
+      blocked('update'),
+      blocked('moved', { updateFrom: undefined, canRename: false }),
+      item('selected', { status: 'new', canRename: true }),
+      item('other', { status: 'new', canRename: true }),
+    ],
+  }
+  assert.equal(installSuggestions({ ...scan, catalogReady: false }, []), null)
+  assert.equal(installSuggestions({ ...scan, batch: true }, []), null)
+  assert.equal(installSuggestions({ ...scan, items: [first] }, []), null)
+  const { conflicts, hidden } = installSuggestions(scan, [first])
+  assert.deepEqual(conflicts, [first, second, external])
+  assert.equal(hidden, 2)
+  const next = {
+    items: [
+      { ...first, name: 'tools-2' },
+      second,
+      { ...external, name: 'host-3', status: 'new' },
+      ...scan.items.slice(3),
+    ],
+  }
+  assert.deepEqual(afterScanSuggestions(next, ['b', ...paths('selected')], conflicts), {
+    chosen: ['a', 'b', ...paths('host', 'selected')],
+    renamed: 2,
+  })
+  assert.equal(installSuggestions(next, []), null)
+})
+
+test('late install conflict only targets the submitted duplicate, leaving its unselected sibling alone', () => {
+  const row = { name: 'tool', status: 'new', canRename: true }
+  const scan = {
+    catalogReady: true,
+    items: [
+      { ...row, path: 'first' },
+      { ...row, path: 'another' },
+      { ...row, path: 'second' },
+    ],
+  }
+  const { scan: failed, chosen } = afterSaveConflict(scan, ['second'], late('tool'), '')
+  assert.deepEqual(chosen, [])
+  assert.deepEqual(
+    installSuggestions(failed, []).conflicts.map((i) => i.path),
+    ['second'],
+  )
+  assert.equal(failed.items[0].suggestion, undefined)
+  assert.equal(failed.items[0].status, 'conflict')
 })

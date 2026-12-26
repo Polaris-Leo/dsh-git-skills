@@ -7,9 +7,11 @@ import { Diagnosis } from './diagnosis.jsx'
 import { ConflictInfo } from './conflict-info.jsx'
 import {
   afterSaveConflict,
+  afterScanSuggestions,
   afterUpdateAlias,
   afterUpdateAliases,
   filterSkills,
+  installSuggestions,
   replacementNotice,
   splitSelection,
   updateNames,
@@ -178,7 +180,14 @@ function Panel({ connection }) {
         setScan(result.scan)
         notify(response.error.message)
       } else if (
-        ['update', 'install', 'setUpdateAlias', 'applyUpdateSuggestions'].includes(action) &&
+        [
+          'update',
+          'install',
+          'setScanAlias',
+          'setUpdateAlias',
+          'applyScanSuggestions',
+          'applyUpdateSuggestions',
+        ].includes(action) &&
         Array.isArray(response.error?.details?.issues)
       ) {
         edit(null)
@@ -297,7 +306,39 @@ function Panel({ connection }) {
   const selected = pickable.filter((p) => chosen.includes(p))
   const hidden = scan && !scan.batch ? splitSelection(chosen, rows).hidden : []
   const updates = scan?.items.filter((i) => i.status === 'update').length
+  const installs = installSuggestions(scan, rows)
   const suggestions = updateSuggestions(scan, rows)
+  const applyInstallSuggestions = (conflicts) => {
+    const paths = conflicts.map((i) => i.path)
+    const selected = paths.filter((path) => chosen.includes(path))
+    run('applyScanSuggestions', { token: scanToken, paths, chosen: selected }, (next) => {
+      const result = afterScanSuggestions(next, chosen, conflicts)
+      setScan(next)
+      choose(result.chosen)
+      filter('')
+      show(null)
+      const kept = conflicts.length - result.renamed
+      notify(
+        `已处理 ${conflicts.length} 个重名技能。` +
+          (result.renamed ? `${result.renamed} 个使用推荐标识。` : '') +
+          (kept ? `${kept} 个保留原标识。` : '') +
+          `当前共选中 ${result.chosen.length} 个，请核对后继续。`,
+      )
+    })
+  }
+  const installBar = installs && (
+    <div className="gs-line gs-suggestions">
+      <div className="gs-fill">
+        <span className="gs-conflict">
+          {installs.conflicts.length} 个待安装技能重名
+          {!!installs.hidden && `（其中 ${installs.hidden} 个被筛选隐藏）`}
+        </span>
+        {' · '}
+        {draft ? '请先应用或取消标识修改' : '处理后自动勾选，保留已有技能'}
+      </div>
+      {small('一键使用推荐标识', () => applyInstallSuggestions(installs.conflicts), !!draft, 'outline')}
+    </div>
+  )
   const applySuggestions = () => {
     const { conflicts } = suggestions
     const targets = conflicts.map((i) => i.updateFrom)
@@ -325,7 +366,12 @@ function Panel({ connection }) {
         {' · '}
         {draft ? '请先应用或取消标识修改' : '解决后自动勾选，成功更新后才会改名'}
       </div>
-      {small('一键使用推荐标识', applySuggestions, !!draft, 'outline')}
+      {small(
+        scan.items.some((i) => i.canRename) ? '使用升级推荐标识' : '一键使用推荐标识',
+        applySuggestions,
+        !!draft,
+        'outline',
+      )}
     </div>
   )
   const submit = () => {
@@ -421,7 +467,14 @@ function Panel({ connection }) {
             occupants={i.occupants}
             canRename={i.canRename}
             catalogReady={scan.catalogReady}
-          />
+          >
+            {scan.catalogReady && i.canRename && i.suggestion && (
+              <div className="gs-line gs-update-alias">
+                {small('使用 /' + i.suggestion, () => applyInstallSuggestions([i]), !!draft, 'outline')}
+                <span>仅为新技能改名，安装后生效</span>
+              </div>
+            )}
+          </ConflictInfo>
         )}
       </>
     )
@@ -587,6 +640,7 @@ function Panel({ connection }) {
                   'recheck',
                   'setScanAlias',
                   'setUpdateAlias',
+                  'applyScanSuggestions',
                   'applyUpdateSuggestions',
                 ].includes(failedAction)
               ? small('重新扫描', () =>
@@ -606,7 +660,7 @@ function Panel({ connection }) {
               ? '正在更新 ' + chosen.length + ' 个技能…'
               : busy === 'scan'
                 ? '正在读取 Git 仓库…'
-                : busy === 'recheck' || busy === 'applyUpdateSuggestions'
+                : busy === 'recheck' || busy === 'applyUpdateSuggestions' || busy === 'applyScanSuggestions'
                   ? '正在核对技能目录…'
                   : '正在处理…'
           : note}
@@ -712,9 +766,10 @@ function Panel({ connection }) {
           {scan.catalogReady === false && (
             <Diagnosis issues={scan.issues} retry={small('重新核对', recheck, false, 'outline')} />
           )}
+          {installBar}
           {suggestionBar}
-          {new Set(scan.items.map((i) => i.name)).size < scan.items.length && (
-            <div className="gs-meta">同名技能默认只选一个。可修改标识后同时安装。</div>
+          {installs?.conflicts.some((i) => i.status === 'new') && (
+            <div className="gs-meta">同批同名时，优先让已选项保留可用的原标识。未选择时由第一项保留。</div>
           )}
           {!!scan.warnings.length && (
             <details>
