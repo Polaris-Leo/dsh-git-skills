@@ -52,16 +52,31 @@ export function updateNames(result) {
   return result.items.filter((i) => i.status === 'update').map((i) => i.name)
 }
 
+// Recheck and undo both return a fresh catalog. Keys refer to the bindings
+// in that preview, including manual aliases and paths hidden by a filter.
+export function restoreSelection(result, chosen) {
+  const valid = new Set(
+    result.batch
+      ? updateNames(result)
+      : result.items.filter((i) => i.status === 'new' || i.status === 'update').map((i) => i.path),
+  )
+  return chosen.filter((key) => valid.has(key))
+}
+
 export function afterSaveConflict(scan, chosen, details, query) {
   const errors = new Map((details.conflicts ?? [details]).map((error) => [error.conflict, error]))
   const submitted = new Set(chosen)
+  const excluded = new Map(scan.excluded)
   const blocked = []
   const items = scan.items.map((item) => {
     const error = errors.get(item.name)
     if (!error || (item.status !== 'update' && item.status !== 'new')) return item
     // All siblings are blocked, but only the submitted path gets the retry.
     const retry = scan.batch || submitted.has(item.path)
-    if (retry) blocked.push(item)
+    if (retry) {
+      blocked.push(item)
+      excluded.delete(item.path)
+    } else excluded.set(item.path, item.name)
     return {
       ...item,
       status: 'conflict',
@@ -74,7 +89,17 @@ export function afterSaveConflict(scan, chosen, details, query) {
   if (!scan.batch && query && filterSkills(blocked, query).length < blocked.length) {
     query = errors.size === 1 ? '/' + details.conflict : ''
   }
-  return { scan: { ...scan, items }, chosen: chosen.filter((key) => !keys.has(key)), query }
+  return { scan: { ...scan, items, excluded }, chosen: chosen.filter((key) => !keys.has(key)), query }
+}
+
+// A fresh description allocates suffixes for all siblings. Do not let an
+// edit, recheck or undo turn an unsubmitted duplicate into a retry target.
+export function keepRetryScope(scan, next) {
+  if (!scan.excluded?.size) return next
+  const items = next.items.map((i) =>
+    i.status === 'conflict' && scan.excluded.get(i.path) === i.name ? { ...i, suggestion: undefined } : i,
+  )
+  return { ...next, items, excluded: scan.excluded }
 }
 
 function hiddenCount(conflicts, visible) {

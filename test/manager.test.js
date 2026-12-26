@@ -1888,6 +1888,75 @@ test('bulk suggestions share one fresh catalog and reserve truncated names acros
     assert.equal(items.find((i) => i.name === old.name).id, old.id)
 })
 
+test('bulk undo restores the preview alias for each repository even at identical paths', async (t) => {
+  const a = fixture(t),
+    b = fixture(t)
+  b.write('skills/a/SKILL.md', b.skill('gamma'))
+  b.commit()
+  const taken = new Set()
+  const m = new Manager(a.dir, async () => taken)
+  for (const f of [a, b]) {
+    await installFrom(m, f.repo, ['skills/a'])
+    f.write('skills/a/refs/help.txt', 'updated')
+    f.commit()
+  }
+  const before = m.load()
+  const { revision } = before
+  const manual = await editUpdate(m, await checkUpdates(m), 'alpha', 'custom')
+  taken.add('custom')
+  taken.add('gamma')
+  const scan = await m.run('recheck', { token: manual.token })
+  m.fetchSource = async () => assert.fail('must reuse the checked files')
+  const edited = await m.run('applyUpdateSuggestions', {
+    token: scan.token,
+    revision,
+    targets: ['alpha', 'gamma'],
+    rememberUndo: true,
+  })
+  assert.equal(edited.canUndo, true)
+  assert.deepEqual(
+    edited.items.map((i) => i.name),
+    ['custom-2', 'gamma-2'],
+  )
+  const restored = await m.run('undoSuggestions', { token: edited.token, revision })
+  assert.equal(restored.canUndo, false)
+  assert.deepEqual(restored.items, scan.items)
+  assert.deepEqual(m.load(), before)
+  taken.clear()
+  const saved = await m.run('update', { token: restored.token, revision, names: ['custom'] })
+  assert.equal(saved.items.find((i) => i.name === 'custom').source.url, a.repo)
+  assert.equal(saved.items.find((i) => i.name === 'gamma').id, before.items[1].id)
+})
+
+test('bulk undo in a mixed scan rolls back only the last group of recommendations', async (t) => {
+  const f = fixture(t)
+  const m = new Manager(f.dir)
+  const { revision } = await installPair(m, f.repo)
+  for (const k of ['a', 'b']) f.write('skills/' + k + '/next.md', 'v2')
+  f.write('skills/c/SKILL.md', f.skill('gamma'))
+  f.write('skills/d/SKILL.md', f.skill('gamma'))
+  f.commit()
+  const targets = ['alpha', 'beta']
+  m.external = async () => new Set(targets)
+  const scan = await m.run('scan', { url: f.repo })
+  const bulk = { revision, rememberUndo: true }
+  const paths = ['skills/c', 'skills/d']
+  const installs = await m.run('applyScanSuggestions', { ...bulk, token: scan.token, paths })
+  const updates = await m.run('applyUpdateSuggestions', { ...bulk, token: installs.token, targets })
+  assert.equal(installs.canUndo, true)
+  assert.equal(updates.canUndo, true)
+  assert.ok(updates.items.every((i) => i.status === 'new' || i.status === 'update'))
+  const restored = await m.run('undoSuggestions', { token: updates.token, revision })
+  assert.deepEqual(restored.items, installs.items)
+  assert.equal(restored.canUndo, false)
+  await assert.rejects(m.run('undoSuggestions', { token: restored.token, revision }))
+  const saved = await m.run('install', { token: restored.token, revision, paths })
+  assert.deepEqual(
+    saved.items.map((i) => i.name),
+    ['alpha', 'beta', 'gamma', 'gamma-2'],
+  )
+})
+
 test('bulk suggestions in a scan reject invalid targets atomically and skip unrelated rows', async (t) => {
   const f = fixture(t)
   f.write('skills/c/SKILL.md', f.skill('gamma'))
@@ -2086,6 +2155,69 @@ test('install suggestions reserve a duplicate group for its selected path or the
   }
 })
 
+test('bulk undo restores duplicates once, rechecks occupancy and keeps the original deadline', async (t) => {
+  const f = fixture(t)
+  f.write('skills/c/SKILL.md', f.skill('alpha'))
+  f.commit()
+  const m = new Manager(f.dir)
+  const { revision } = m.state
+  const scan = await m.run('scan', { url: f.repo })
+  const until = m.lookup(scan.token).until
+  const paths = ['skills/a', 'skills/c']
+  const { token, items } = await m.run('applyScanSuggestions', {
+    token: scan.token,
+    revision,
+    paths,
+    chosen: ['skills/c'],
+    rememberUndo: true,
+  })
+  const undo = (token) => m.run('undoSuggestions', { token, revision })
+  assert.equal(items.find((i) => i.path === 'skills/a').name, 'alpha-2')
+  await assert.rejects(undo(scan.token), /过期/)
+  await assert.rejects(m.run('undoSuggestions', { token, revision: 'stale' }), /刷新/)
+  m.external = async () => null
+  await assert.rejects(undo(token), /目录/)
+  m.external = async () => new Set(['beta'])
+  assert.equal((await m.run('recheck', { token })).canUndo, true)
+  const restored = await undo(token)
+  assert.equal(m.lookup(restored.token).until, until)
+  assert.deepEqual(
+    restored.items.filter((i) => i.name === 'alpha'),
+    scan.items.filter((i) => i.name === 'alpha'),
+  )
+  assert.equal(restored.items.find((i) => i.name === 'beta').status, 'conflict')
+  assert.deepEqual(m.load().items, [])
+  await assert.rejects(undo(token), /过期/)
+  assert.equal(restored.canUndo, false)
+})
+
+test('bulk undo allows a selection-only change but never undoes a subsequent row edit', async (t) => {
+  const f = fixture(t)
+  const taken = new Set(['alpha', 'beta'])
+  const m = new Manager(f.dir, async () => taken)
+  const { revision } = m.state
+  const scan = await m.run('scan', { url: f.repo })
+  const paths = ['skills/a', 'skills/b']
+  const apply = (token) => m.run('applyScanSuggestions', { token, revision, paths, rememberUndo: true })
+  taken.clear()
+  const released = await apply(scan.token)
+  assert.equal(released.canUndo, true)
+  const restored = await m.run('undoSuggestions', { token: released.token, revision })
+  assert.deepEqual(restored.items, released.items)
+  assert.equal(restored.canUndo, false)
+  taken.add('alpha')
+  const edited = await apply(restored.token)
+  const manual = await m.run('setScanAlias', {
+    token: edited.token,
+    revision,
+    path: 'skills/b',
+    name: 'beta',
+    alias: 'custom',
+  })
+  assert.equal(manual.canUndo, false)
+  await assert.rejects(m.run('undoSuggestions', { token: manual.token, revision }))
+})
+
 test('install suggestions recover late collisions without a refetch and keep a released name', async (t) => {
   const f = fixture(t)
   const m = new Manager(f.dir)
@@ -2130,6 +2262,8 @@ test('applying one recommendation respects the displayed suffix for that exact p
   })
   assert.equal(edited.items.find((i) => i.path === target.path).name, target.suggestion)
   assert.equal(edited.items.find((i) => i.path === 'skills/a').name, 'alpha')
+  assert.equal(edited.canUndo, false)
+  await assert.rejects(m.run('undoSuggestions', { token: edited.token, revision: m.state.revision }))
 })
 
 test('late occupation reserves suggestions in scan order even when only the last duplicate was submitted', async (t) => {
