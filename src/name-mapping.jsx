@@ -21,10 +21,54 @@ export function NameMapping({ item }) {
   )
 }
 
+export function UpdateAlias({ item, small, begin, apply, disabled, editor }) {
+  const staged = item.name !== item.updateFrom
+  const conflict = item.status === 'conflict'
+  const actions = editor || (
+    <div className="gs-line gs-update-alias">
+      {conflict &&
+        item.suggestion &&
+        small('使用 /' + item.suggestion, () => apply(item.suggestion), disabled, 'outline')}
+      {small('修改标识', begin, disabled)}
+      {staged && small('撤销改名', () => apply(null), disabled)}
+      <span>仅勾选并成功更新后生效</span>
+    </div>
+  )
+  return (
+    <>
+      {staged ? (
+        <div className="gs-name-map">
+          {item.originalName && item.originalName !== item.updateFrom && (
+            <span>
+              原名 <bdi>{item.originalName}</bdi>
+            </span>
+          )}
+          <span>
+            当前 <code>/{item.updateFrom}</code>
+          </span>
+          <span aria-hidden="true">→</span>
+          <span>
+            拟改为 <code>/{item.name}</code>
+          </span>
+        </div>
+      ) : (
+        <NameMapping item={item} />
+      )}
+      {conflict ? (
+        <ConflictInfo name={item.name} occupants={item.occupants} catalogReady>
+          {actions}
+        </ConflictInfo>
+      ) : (
+        actions
+      )}
+    </>
+  )
+}
+
 export function NameEditor({ item, draft, edit, locked, apply, preview }) {
   const change = (value) => edit({ key: draft.key, value })
   const name = command(draft.value)
-  const restoring = name === item.defaultName
+  const restoring = name === (item.updateFrom ?? item.defaultName)
   const invalid = !restoring && !validCommand(name)
   const disabled = invalid || locked || name === item.name
   const cancel = () => edit(null)
@@ -63,7 +107,7 @@ export function NameEditor({ item, draft, edit, locked, apply, preview }) {
                 size="sm"
                 variant="outline"
                 disabled={locked}
-                onClick={() => change(draft.suggestion)}
+                onClick={() => (item.updateFrom ? apply(draft.suggestion) : change(draft.suggestion))}
               >
                 改用 /{draft.suggestion}
               </Button>
@@ -74,9 +118,14 @@ export function NameEditor({ item, draft, edit, locked, apply, preview }) {
       )}
       <div className="gs-line">
         <span className="gs-fill gs-meta">
-          {!invalid && <code>/{name}</code>} {preview ? '安装后生效' : '保存后替换原标识'}，升级保留
+          {!invalid && <code>/{name}</code>}{' '}
+          {item.updateFrom
+            ? '仅勾选并成功更新后生效'
+            : preview
+              ? '安装后生效，升级保留'
+              : '保存后替换原标识，升级保留'}
         </span>
-        {item.defaultName && (
+        {!item.updateFrom && item.defaultName && (
           <Button
             type="button"
             size="sm"

@@ -1,6 +1,6 @@
 {
   "name": "@nakiripolaris/dsh-git-skills",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "description": "从 Git 仓库预览、安装和管理 DeepSeek Harness 技能",
   "author": "Polaris-Leo",
   "repository": {

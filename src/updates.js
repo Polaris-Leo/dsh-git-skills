@@ -1,4 +1,4 @@
-import { binding, declaredName } from './names.js'
+import { availableName, binding, declaredName } from './names.js'
 import { occupants } from './conflicts.js'
 import { projectUpdate } from './project-links.js'
 import { check, Notice } from './git.js'
@@ -72,12 +72,25 @@ export class UpdateBatch {
     this.done++
   }
 
-  describe(external) {
+  // Keys are the commands shown in this preview. Keep the original install
+  // record and row order when changing a key, including for root-level skills.
+  replaceItem(item, next) {
+    this.entries = new Map(
+      Array.from(this.entries, ([key, entry]) =>
+        entry.item === item ? [next.name, { ...entry, item: next }] : [key, entry],
+      ),
+    )
+  }
+
+  describe(external, used) {
     return Array.from(this.entries.values(), ({ old, item, commit, reason }) => {
-      const linked = item && projectUpdate(external, old)
-      const blocked = item && external?.has(old.name) && !linked
+      const linked = item && item.name === old.name && projectUpdate(external, old)
+      const blocked = item && external?.has(item.name) && !linked
+      const suggestion = blocked && availableName(item.name, used)
+      if (suggestion) used.add(suggestion)
       return {
-        ...binding(old),
+        ...binding(item ?? old),
+        ...(item ? { updateFrom: old.name } : {}),
         path: old.path,
         source: old.source,
         enabled: old.enabled,
@@ -85,7 +98,7 @@ export class UpdateBatch {
         commit,
         reason,
         ...(linked ? { projectLink: true } : {}),
-        ...(blocked ? { occupants: occupants(old.name, external) } : {}),
+        ...(blocked ? { occupants: occupants(item.name, external), suggestion } : {}),
         status: reason ? 'skipped' : !item ? 'same' : !external ? 'pending' : blocked ? 'conflict' : 'update',
       }
     })

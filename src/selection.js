@@ -3,7 +3,15 @@ export function filterSkills(items, query, disabledOnly = false) {
   return items.filter(
     (i) =>
       (!disabledOnly || !i.enabled) &&
-      [i.name, i.originalName, '/' + i.name, i.description, i.path, i.source?.url]
+      [
+        i.name,
+        i.originalName,
+        '/' + i.name,
+        i.updateFrom && '/' + i.updateFrom,
+        i.description,
+        i.path,
+        i.source?.url,
+      ]
         .join(' ')
         .toLowerCase()
         .includes(q),
@@ -42,6 +50,20 @@ export function visibleRemoval(pending, items, query, disabledOnly = false) {
 
 export function updateNames(result) {
   return result.items.filter((i) => i.status === 'update').map((i) => i.name)
+}
+
+// A batch can include several repositories with the same path. The installed
+// name stays stable across edits, but only the new command can be submitted.
+export function afterUpdateAlias(result, chosen, previous) {
+  const key = (i) => (result.batch ? i.name : i.path)
+  const selected = new Set(chosen)
+  return result.items
+    .filter((item) => {
+      if (item.status !== 'update' && item.status !== 'new') return false
+      const edited = result.batch ? item.updateFrom === previous.updateFrom : item.path === previous.path
+      return edited ? previous.status === 'conflict' || selected.has(key(previous)) : selected.has(key(item))
+    })
+    .map(key)
 }
 
 export function enabledUpdateNames(result) {

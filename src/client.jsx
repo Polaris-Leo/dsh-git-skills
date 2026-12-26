@@ -1,11 +1,18 @@
-import { NameMapping, NameEditor } from './name-mapping.jsx'
+import { NameMapping, NameEditor, UpdateAlias } from './name-mapping.jsx'
 import * as React from 'react'
 import { InstalledList, Branch, repoName } from './installed-list.jsx'
 import { FeatureControls } from './feature-controls.jsx'
 import { ProjectLinkNotice, UpdateReview } from './update-review.jsx'
 import { Diagnosis } from './diagnosis.jsx'
 import { ConflictInfo } from './conflict-info.jsx'
-import { filterSkills, replacementNotice, splitSelection, updateNames, visibleRemoval } from './selection.js'
+import {
+  afterUpdateAlias,
+  filterSkills,
+  replacementNotice,
+  splitSelection,
+  updateNames,
+  visibleRemoval,
+} from './selection.js'
 import { useState, useEffect } from 'react'
 import { Button, Input, Switch, Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
 
@@ -108,10 +115,11 @@ function Panel({ connection }) {
   }, [scanToken, connection])
 
   function reset(source) {
+    // The scan preview reads form.url. Drop it first on unbatched RPC completions.
+    setScan(null)
     setForm(source)
     edit(null)
     choose([])
-    setScan(null)
     show(null)
     filter('')
     setDisabledOnly(false)
@@ -160,9 +168,8 @@ function Panel({ connection }) {
             })
       if (!response) return
       if (response.ok) await done(response.value)
-      else if (rejected && response.error?.code === 'git-skills/rejected') rejected(response.error)
       else if (['update', 'install'].includes(action) && response.error?.details?.conflict) {
-        const { conflict: name, occupants } = response.error.details
+        const { conflict: name, occupants, suggestion } = response.error.details
         const blocked = (item) => item.name === name && available(item)
         const keys = new Set(scan.items.filter(blocked).map((i) => (scan.batch ? i.name : i.path)))
         if (!scan.batch && !rows.some(blocked)) filter('/' + name)
@@ -170,21 +177,26 @@ function Panel({ connection }) {
         setScan({
           ...scan,
           items: scan.items.map((i) =>
-            blocked(i) ? { ...i, status: 'conflict', projectLink: false, occupants } : i,
+            blocked(i) ? { ...i, status: 'conflict', projectLink: false, occupants, suggestion } : i,
           ),
         })
         notify(response.error.message)
-      } else if (['update', 'install'].includes(action) && Array.isArray(response.error?.details?.issues)) {
+      } else if (
+        ['update', 'install', 'setUpdateAlias'].includes(action) &&
+        Array.isArray(response.error?.details?.issues)
+      ) {
+        edit(null)
         choose([])
         setScan((prev) => ({
           ...prev,
-          retrySelection: payload.names,
+          retrySelection: chosen,
           catalogReady: false,
           issues: response.error.details.issues,
           items: prev.items.map((i) => (available(i) ? { ...i, status: 'pending', projectLink: false } : i)),
         }))
         notify(response.error.message)
-      } else fail(response.error?.message || '请求未完成，请检查插件是否已启用。')
+      } else if (rejected && response.error?.code === 'git-skills/rejected') rejected(response.error)
+      else fail(response.error?.message || '请求未完成，请检查插件是否已启用。')
     } catch (e) {
       const status = String(e?.message).match(/HTTP (\d{3})/)
       fail(
@@ -236,8 +248,9 @@ function Panel({ connection }) {
         setScan(result.catalogReady ? result : { ...result, retrySelection })
         choose(retrySelection?.filter((name) => availableNames.includes(name)) ?? availableNames)
       } else {
-        setScan(result)
-        choose((paths) => paths.filter((path) => result.items.some((i) => i.path === path && available(i))))
+        const retrySelection = scan.retrySelection ?? chosen
+        setScan(result.catalogReady ? result : { ...result, retrySelection })
+        choose(retrySelection.filter((path) => result.items.some((i) => i.path === path && available(i))))
       }
       notify(result.catalogReady ? '已完成同名检查。' : '目录仍未就绪，请稍后重试。')
     })
@@ -306,9 +319,21 @@ function Panel({ connection }) {
   function applyName(item, alias) {
     const target = scan ? { token: scan.token, path: item.path } : { id: item.id }
     run(
-      scan ? 'setScanAlias' : 'rename',
+      item.updateFrom ? 'setUpdateAlias' : scan ? 'setScanAlias' : 'rename',
       { ...target, name: item.name, alias },
       (next) => {
+        if (item.updateFrom) {
+          setScan(next)
+          choose((selected) => afterUpdateAlias(next, selected, item))
+          if (!next.batch) {
+            const updated = next.items.find((row) => row.path === item.path)
+            if (!filterSkills([updated], query).length) filter('/' + updated.name)
+          }
+          edit(null)
+          show(null)
+          notify(alias === null ? '已撤销本次改名。' : '/' + alias + ' 将在勾选并成功更新后生效。')
+          return
+        }
         const updated = next.items.find((row) => (scan ? row.path === item.path : row.id === item.id))
         if (scan) {
           setScan(next)
@@ -321,17 +346,57 @@ function Panel({ connection }) {
         notify('/' + updated.name + (scan ? ' 将在安装后生效。' : ' 已保存，启停状态已保留。'))
       },
       (error) => {
-        edit(
-          (current) =>
-            current && {
-              ...current,
-              error: error.message,
-              suggestion: error.details?.suggestion,
-              occupants: error.details?.occupants,
-            },
-        )
+        const quickEdit = !draft && item.updateFrom && error.details?.suggestion
+        edit((current) => {
+          if (!current && !quickEdit) return null
+          return {
+            key: scan && !scan.batch ? item.path : item.name,
+            value: item.updateFrom ? (alias ?? item.updateFrom) : current.value,
+            error: error.message,
+            suggestion: error.details?.suggestion,
+            occupants: error.details?.occupants,
+          }
+        })
         if (!error.details?.suggestion) fail(error.message)
       },
+    )
+  }
+
+  function renderNames(i) {
+    const key = scan && !scan.batch ? i.path : i.name
+    const apply = (alias) => applyName(i, alias)
+    const editor = draft?.key === key && (
+      <NameEditor item={i} draft={draft} edit={edit} locked={locked} preview={!!scan} apply={apply} />
+    )
+    if (scan?.catalogReady && i.updateFrom && (i.status === 'conflict' || i.name !== i.updateFrom)) {
+      return (
+        <UpdateAlias
+          item={i}
+          small={small}
+          begin={() => {
+            fail('')
+            notify('')
+            edit({ key, value: i.name })
+          }}
+          disabled={!!draft}
+          apply={apply}
+          editor={editor}
+        />
+      )
+    }
+    return (
+      <>
+        <NameMapping item={i} />
+        {editor}
+        {i.status === 'conflict' && !editor && (
+          <ConflictInfo
+            name={i.name}
+            occupants={i.occupants}
+            canRename={i.canRename}
+            catalogReady={scan.catalogReady}
+          />
+        )}
+      </>
     )
   }
 
@@ -373,7 +438,7 @@ function Panel({ connection }) {
             </span>
           )}
           <span className="gs-fill" />
-          {(!scan || i.canRename) &&
+          {(!scan || (i.canRename && !i.updateFrom)) &&
             draft?.key !== key &&
             small('修改标识', () => {
               show(null)
@@ -399,26 +464,8 @@ function Panel({ connection }) {
             {replaceNotice}
           </div>
         )}
-        <NameMapping item={i} />
-        {draft?.key === key && (
-          <NameEditor
-            item={i}
-            draft={draft}
-            edit={edit}
-            locked={locked}
-            preview={!!scan}
-            apply={(alias) => applyName(i, alias)}
-          />
-        )}
+        {renderNames(i)}
         {i.projectLink && <ProjectLinkNotice />}
-        {i.status === 'conflict' && draft?.key !== key && (
-          <ConflictInfo
-            name={i.name}
-            occupants={i.occupants}
-            canRename={i.canRename}
-            catalogReady={scan.catalogReady}
-          />
-        )}
         <div className="gs-desc">{i.description}</div>
         <div className="gs-meta">
           {i.path === '.' ? '仓库根目录' : i.path}
@@ -506,7 +553,8 @@ function Panel({ connection }) {
           {error}{' '}
           {scan?.batch
             ? small('刷新列表', refresh)
-            : scan && ['install', 'preview', 'recheck', 'setScanAlias'].includes(failedAction)
+            : scan &&
+                ['install', 'preview', 'recheck', 'setScanAlias', 'setUpdateAlias'].includes(failedAction)
               ? small('重新扫描', () =>
                   run('list', {}, (next) => {
                     setState(next)
@@ -578,6 +626,8 @@ function Panel({ connection }) {
           choose={choose}
           small={small}
           locked={locked}
+          editing={!!draft}
+          renderNames={renderNames}
           back={() => reset(null)}
           recheck={recheck}
           detail={detail}
