@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { occupants } from './conflicts.js'
 import { check, Notice } from './git.js'
 import { standard, limit, command, validCommand, commandHint } from './call-name.js'
 
@@ -43,20 +44,29 @@ export function binding(item) {
   }
 }
 
-export function assertAvailable(name, used) {
+export function assertAvailable(name, external, installed, scan) {
+  const used = new Set(external)
+  for (const row of installed) used.add(row.name)
+  if (scan) for (const item of scan.items) used.add(item.name)
   if (!used.has(name)) return
   const conflict = new Notice('/' + name + ' 已被占用，请换一个调用标识。')
   conflict.suggestion = availableName(name, used)
+  conflict.occupants = occupants(
+    name,
+    external,
+    installed.find((row) => row.name === name),
+    scan,
+  )
   throw conflict
 }
 
-export function withAlias(item, alias, used) {
+export function withAlias(item, alias, external, installed, scan) {
   const raw = declaredName(item)
   const initial = item.defaultName ?? item.name
   const name = alias === null ? initial : command(alias)
   check(alias === null || validCommand(name), commandHint)
   check(name !== item.name, '调用标识未改变。')
-  assertAvailable(name, used)
+  assertAvailable(name, external, installed, scan)
   const next = { ...item, name, originalName: raw, aliasBase: callName(raw), defaultName: initial }
   if (name === initial) {
     delete next.defaultName

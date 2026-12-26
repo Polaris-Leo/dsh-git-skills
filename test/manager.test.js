@@ -381,7 +381,10 @@ test('project symlink retargeted during staging rolls back despite cached host p
   const result = await rpc('update', { revision, token: scan.token, names: ['alpha'] })
   assert.equal(changed, true)
   assert.equal(result.ok, false)
-  assert.deepEqual(result.error.details, { conflict: 'alpha' })
+  assert.deepEqual(result.error.details, {
+    conflict: 'alpha',
+    occupants: [{ kind: 'project', label: '工作区 · workspace-0', location: '.dsh/skills/alpha' }],
+  })
   assert.equal((await call('list')).revision, revision)
   assert.deepEqual(readdirSync(snapshots), [items[0].id])
   assert.deepEqual(events, [])
@@ -1428,4 +1431,104 @@ test('eight controls remain independent across skills, reordered settings and up
     next.items.find((i) => i.name === 'beta').features.map((c) => c.value),
     Array(8).fill('off'),
   )
+})
+
+test('conflicts identify the actual workspace entry, including hidden vetoes, and disappear on recheck', async (t) => {
+  const { installed, project, call, rpc } = await projectHost(t)
+  const { revision } = await installed()
+  const scope = project()
+  const other = fixture(t)
+  project(other.repo, scope)
+  const scan = await call('updates', { revision })
+  const blocked = [{ kind: 'project', label: '工作区 · workspace-0', location: '.agents/skills/alpha' }]
+  assert.deepEqual(scan.items[0].occupants, blocked)
+  const failed = await rpc('update', { revision, token: scan.token, names: ['alpha'] })
+  assert.deepEqual(failed.error.details.occupants, blocked)
+  rmSync(scope.candidates.pop().resourceBase.path)
+  const [item] = (await call('recheck', { token: scan.token })).items
+  assert.equal(item.status, 'update')
+  assert.equal(item.projectLink, true)
+  assert(!('occupants' in item))
+})
+
+test('collision sources distinguish installed Git, preview, provider and a reused install path', async (t) => {
+  const sources = []
+  const { repo, call, rpc, write, commit, skill } = await host(t, async () => ({
+    complete: true,
+    skills: sources,
+  }))
+  const first = await call('scan', { url: repo })
+  const state = await call('install', { token: first.token, paths: ['skills/a'], revision: 'initial' })
+  const { revision } = await call('toggle', { name: 'alpha', enabled: false, revision: state.revision })
+  const other = fixture(t)
+  sources.push({
+    name: 'alpha',
+    provider: 'local-skills',
+    source: 'custom',
+    locator: 'secret',
+    path: '/secret/SKILL.md',
+  })
+  const scan = await call('scan', { url: other.repo })
+  const alpha = scan.items.find((i) => i.name === 'alpha')
+  assert.equal(alpha.status, 'conflict')
+  assert.deepEqual(alpha.occupants, [
+    { kind: 'git', label: 'Git 技能 · 已停用', location: 'source · HEAD · skills/a' },
+    { kind: 'local', label: '本地技能' },
+  ])
+  const alias = await rpc('setScanAlias', {
+    revision,
+    token: scan.token,
+    path: 'skills/b',
+    name: 'beta',
+    alias: 'alpha',
+  })
+  assert.equal(alias.error.details.suggestion, 'alpha-2')
+  assert.deepEqual(
+    alias.error.details.occupants.map((i) => i.kind),
+    ['git', 'local', 'scan'],
+  )
+  const rename = await rpc('rename', { revision, id: state.items[0].id, name: 'alpha', alias: 'occupied' })
+  assert.equal(rename.ok, true)
+  write('skills/a/SKILL.md', skill('new-name'))
+  commit()
+  const again = await call('scan', { url: repo })
+  const reused = again.items.find((i) => i.name === 'new-name')
+  assert.equal(reused.status, 'conflict')
+  assert.deepEqual(reused.occupants, [
+    { kind: 'location', label: '已安装位置 · /occupied', location: 'source · HEAD · skills/a' },
+  ])
+})
+
+test('late alias conflict reports the new provider while retaining the suggestion and original state', async (t) => {
+  let reads = 0
+  const { repo, call, rpc } = await host(t, async () => ({
+    complete: true,
+    skills: ++reads === 5 ? [{ name: 'other', provider: '@tools/shared' }] : [],
+  }))
+  const { token } = await call('scan', { url: repo })
+  const { items, revision } = await call('install', { token, revision: 'initial', paths: ['skills/b'] })
+  const result = await rpc('rename', { name: 'beta', alias: 'other', revision, id: items[0].id })
+  assert.equal(reads, 5)
+  assert.deepEqual(result.error.details, {
+    suggestion: 'other-2',
+    occupants: [{ kind: 'provider', label: '技能源 · @tools/shared' }],
+  })
+  assert.equal((await call('list')).revision, revision)
+})
+
+test('a changed upstream name and a separate occupant of the new name are both explained', async (t) => {
+  const { repo, call, write, commit, skill } = await host(t)
+  const first = await call('scan', { url: repo })
+  await call('install', { token: first.token, paths: ['skills/a', 'skills/b'], revision: 'initial' })
+  write('skills/a/SKILL.md', skill('beta'))
+  commit()
+  const scan = await call('scan', { url: repo })
+  const moved = scan.items.find((i) => i.path === 'skills/a')
+  assert.deepEqual(
+    moved.occupants.map((s) => s.kind),
+    ['location', 'git'],
+  )
+  assert.match(moved.occupants[0].label, /alpha/)
+  assert.match(moved.occupants[1].location, /skills\/b/)
+  assert.equal(scan.items.find((i) => i.path === 'skills/b').status, 'same')
 })

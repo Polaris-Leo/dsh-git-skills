@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { lstatSync, realpathSync } from 'node:fs'
+import { recordSource } from './conflicts.js'
 import { declaredName } from './names.js'
 
 const run = promisify(execFile)
@@ -111,7 +112,8 @@ async function sameLink(skill, installed, cache, links, signal) {
 
 // snapshot() reports winners only. A second, lower-ranked source must be able
 // to veto an exception. Unsupported host internals never grant an exception.
-async function checkLayers(registry, views, potential, own, signal) {
+async function checkLayers(registry, views, potential, own, signal, occupants) {
+  const blockers = new Map()
   const cache = new Map()
   const links = new Map()
   for (const { options, skills } of views) {
@@ -128,7 +130,7 @@ async function checkLayers(registry, views, potential, own, signal) {
           !projectEntry(candidate, options.cwd) ||
           !(await sameLink(candidate, old, cache, links, signal).catch(() => false))
         ) {
-          potential.delete(candidate.name)
+          recordSource(blockers, candidate, options.cwd)
         } else seen.add(candidate.resourceBase.path)
       }
     }
@@ -136,37 +138,43 @@ async function checkLayers(registry, views, potential, own, signal) {
       const old = potential.get(skill.name)
       if (!old || skill.provider === own.name) continue
       if (
+        !projectEntry(skill, options.cwd) ||
         !seen.has(skill.resourceBase.path) ||
         !(await sameLink(skill, old, cache, links, signal).catch(() => false))
       )
-        potential.delete(skill.name)
+        recordSource(blockers, skill, options.cwd)
     }
-    if (!potential.size) return
   }
-  return new Map([...potential.values()].map((old) => [old.id, links.get(old.id)]))
+  // Narrow the visible sources only after a complete check. A valid link
+  // may be the snapshot winner while a different entry vetoes its update.
+  for (const [name, sources] of blockers) {
+    occupants.set(name, sources)
+    links.delete(potential.get(name).id)
+  }
+  return links
 }
 
 // Keep every occupied name reserved for installs and renames. Exceptions
 // belong to the previous snapshot ID, never to the command name alone.
 export async function occupiedNames(registry, views, own, targets, signal) {
   const names = new Set()
+  names.occupants = new Map()
   const installed = new Map(targets.map((i) => [i.name, i]))
   const potential = new Map()
   for (const { options, skills } of views) {
     for (const skill of skills) {
       if (skill.provider === own.name) continue
       names.add(skill.name)
+      recordSource(names.occupants, skill, options.cwd)
       const old = installed.get(skill.name)
       if (!old || declaredName(old) !== skill.name) continue
       if (projectEntry(skill, options.cwd)) potential.set(skill.name, old)
-      else {
-        installed.delete(skill.name)
-        potential.delete(skill.name)
-      }
     }
   }
   if (potential.size) {
-    names.projectLinks = await checkLayers(registry, views, potential, own, signal).catch(() => undefined)
+    names.projectLinks = await checkLayers(registry, views, potential, own, signal, names.occupants).catch(
+      () => undefined,
+    )
   }
   signal.throwIfAborted()
   return names

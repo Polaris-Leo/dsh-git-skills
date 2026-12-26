@@ -2,6 +2,7 @@ import { NameMapping } from './name-mapping.jsx'
 import * as React from 'react'
 import { Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
 import { Diagnosis } from './diagnosis.jsx'
+import { ConflictInfo } from './conflict-info.jsx'
 import { updateNames, enabledUpdateChoice } from './selection.js'
 
 export function ProjectLinkNotice() {
@@ -109,15 +110,14 @@ export function UpdateReview({ scan, chosen, choose, small, locked, back, rechec
               </div>
               <NameMapping item={i} />
               <div className="gs-meta">
+                {i.status === 'conflict' && '待更新仓库 · '}
                 {i.source.url} · {i.source.ref}
                 {i.path !== '.' && ' · ' + i.path}
               </div>
               {i.projectLink && <ProjectLinkNotice />}
               {i.reason && <div className="gs-desc">{i.reason}</div>}
               {i.status === 'conflict' && (
-                <div className="gs-desc">
-                  存在其他同名来源，或无法核实项目链接。请检查工作区和其他技能源，当前版本已保留。
-                </div>
+                <ConflictInfo name={i.name} occupants={i.occupants} catalogReady={scan.catalogReady} />
               )}
               {open && <pre tabIndex="0">{detail.text}</pre>}
             </div>

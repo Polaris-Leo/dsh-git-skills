@@ -16,11 +16,12 @@ const knownCodes = new Set([
   'ENOTFOUND',
   'ECONNRESET',
 ])
-function safeName(raw) {
+export const credentialLike = (text) => /(?:^|[^\p{L}\p{N}])(?:npm_|gh[pousr]_|github_pat_|sk-)/iu.test(text)
+export function safeName(raw) {
   return typeof raw === 'string' &&
     raw.length <= 96 &&
     /^(?:@[\w.-]+\/)?[\p{L}\p{N}_.-]+$/u.test(raw) &&
-    !/^(?:npm_|gh[pousr]_|github_pat_|sk-)/i.test(raw)
+    !credentialLike(raw)
     ? raw
     : ''
 }

@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives'
 import { command, validCommand, commandHint } from './call-name.js'
+import { ConflictInfo } from './conflict-info.jsx'
 
 export function NameMapping({ item }) {
   if (!item.originalName) return null
@@ -53,19 +54,22 @@ export function NameEditor({ item, draft, edit, locked, apply, preview }) {
       </label>
       <div className={'gs-meta' + (invalid ? ' gs-alert' : '')}>{commandHint}</div>
       {draft.error && (
-        <div className="gs-line gs-alert" role="alert">
-          {draft.error}
-          {draft.suggestion && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={locked}
-              onClick={() => change(draft.suggestion)}
-            >
-              改用 /{draft.suggestion}
-            </Button>
-          )}
+        <div role="alert">
+          <div className="gs-line gs-alert">
+            {draft.error}
+            {draft.suggestion && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={locked}
+                onClick={() => change(draft.suggestion)}
+              >
+                改用 /{draft.suggestion}
+              </Button>
+            )}
+          </div>
+          {(draft.suggestion || draft.occupants) && <ConflictInfo occupants={draft.occupants} editing />}
         </div>
       )}
       <div className="gs-line">

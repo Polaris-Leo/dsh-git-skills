@@ -89,6 +89,34 @@
 .gs-panel .gs-meta.gs-update-notice {
   color: var(--dsw-alias-state-warn-primary);
 }
+.gs-panel .gs-occupation {
+  margin-top: 6px;
+  padding: 8px 12px;
+  border-inline-start: 2px solid var(--dsw-alias-state-warn-primary);
+  border-radius: 4px 8px 8px 4px;
+  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 6%, transparent);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.gs-panel .gs-occupation-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-bottom: 3px;
+  color: var(--dsw-alias-label-primary);
+  font-weight: 550;
+  font-size: 13px;
+}
+.gs-panel .gs-occupation-sources > div {
+  flex: 1 1 230px;
+  min-width: 0;
+}
+.gs-panel .gs-occupation-sources bdi + code {
+  margin-inline-start: 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  font-weight: 400;
+}
 .gs-panel .gs-meta.gs-replace {
   display: inline-block;
   box-sizing: border-box;
