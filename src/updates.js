@@ -1,4 +1,5 @@
 import { binding, declaredName } from './names.js'
+import { projectUpdate } from './project-links.js'
 import { check, Notice } from './git.js'
 
 const sourceKey = ({ url, ref, subdir }) => JSON.stringify([url, ref, subdir])
@@ -79,13 +80,14 @@ export class UpdateBatch {
       previous: old.commit,
       commit,
       reason,
+      ...(item && projectUpdate(external, old) ? { projectLink: true } : {}),
       status: reason
         ? 'skipped'
         : !item
           ? 'same'
           : !external
             ? 'pending'
-            : external.has(old.name)
+            : external.has(old.name) && !projectUpdate(external, old)
               ? 'conflict'
               : 'update',
     }))

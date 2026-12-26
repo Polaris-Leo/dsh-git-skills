@@ -4,6 +4,10 @@ import { Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
 import { Diagnosis } from './diagnosis.jsx'
 import { updateNames, enabledUpdateChoice } from './selection.js'
 
+export function ProjectLinkNotice() {
+  return <div className="gs-desc">项目链接与已安装技能同源。仅更新 Git 快照，工作区仍优先使用项目副本。</div>
+}
+
 export function UpdateReview({ scan, chosen, choose, small, locked, back, recheck, apply, detail, preview }) {
   const options = updateNames(scan)
   const enabledChoice = enabledUpdateChoice(scan)
@@ -26,6 +30,9 @@ export function UpdateReview({ scan, chosen, choose, small, locked, back, rechec
               {!!blocked && ' · ' + blocked + ' 个需处理'}
             </div>
           </div>
+          {scan.catalogReady &&
+            scan.items.some((i) => i.status === 'conflict') &&
+            small('重新核对同名项', recheck)}
           {small('返回列表', back)}
         </div>
       </div>
@@ -105,9 +112,12 @@ export function UpdateReview({ scan, chosen, choose, small, locked, back, rechec
                 {i.source.url} · {i.source.ref}
                 {i.path !== '.' && ' · ' + i.path}
               </div>
+              {i.projectLink && <ProjectLinkNotice />}
               {i.reason && <div className="gs-desc">{i.reason}</div>}
               {i.status === 'conflict' && (
-                <div className="gs-desc">另一技能源占用了该名称，已保留当前版本。</div>
+                <div className="gs-desc">
+                  存在其他同名来源，或无法核实项目链接。请检查工作区和其他技能源，当前版本已保留。
+                </div>
               )}
               {open && <pre tabIndex="0">{detail.text}</pre>}
             </div>

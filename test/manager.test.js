@@ -6,6 +6,7 @@ import {
   readdirSync,
   mkdirSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
   rmSync,
   symlinkSync,
@@ -255,6 +256,136 @@ async function host(t, snapshot = async () => ({ complete: true, skills: [] })) 
   const call = async (...args) => (await rpc(...args)).value
   return { ...files, call, rpc, events, ctx }
 }
+
+// rc.5 exposes only the winning summary per name in a snapshot. Model the
+// full set of candidates separately so a lower-ranked collision stays visible.
+async function projectHost(t) {
+  const scopes = []
+  const f = await host(t, async ({ scope }) => ({
+    complete: true,
+    skills: scope ? scope.candidates.slice(0, 1) : [],
+  }))
+  const { ctx, call, repo, dir } = f
+  ctx.agents.list = () => scopes
+  ctx.workingDirectory.get = (session) => session
+  ctx.skills.layers = { global: { candidates: [] }, chainLayers: (scope) => (scope ? [scope] : []) }
+  ctx.skills.listLayerCandidates = async (layer) => ({
+    cacheable: true,
+    entries: layer.candidates.map((candidate) => ({ candidate, provider: { name: candidate.provider } })),
+  })
+  function project(source = repo, scope) {
+    const root = scope ? '.agents' : '.dsh'
+    if (!scope) {
+      scope = { session: join(dir, 'workspace-' + scopes.length), candidates: [] }
+      scopes.push(scope)
+    }
+    const skills = join(scope.session, root, 'skills')
+    mkdirSync(skills, { recursive: true })
+    const link = join(skills, 'alpha')
+    symlinkSync(join(source, 'skills/a'), link, 'dir')
+    scope.candidates.push({
+      name: 'alpha',
+      provider: 'filesystem',
+      source: root === '.dsh' ? 'project-dsh' : 'project-agents',
+      resourceBase: { kind: 'directory', path: link },
+      path: realpathSync(join(link, 'SKILL.md')),
+    })
+    return scope
+  }
+  async function installed() {
+    const { token } = await call('scan', { url: repo })
+    const state = await call('install', { token, revision: 'initial', paths: ['skills/a'] })
+    f.write('skills/a/refs/help.txt', 'two')
+    const commit = f.commit()
+    return { ...state, commit }
+  }
+  return { ...f, project, installed }
+}
+
+for (const batch of [true, false]) {
+  test('project symlink permits a bound update via ' + (batch ? 'updates' : 'scan'), async (t) => {
+    const { repo, dir, call, project, installed } = await projectHost(t)
+    const { revision, items, commit } = await installed()
+    const scope = project()
+    const scan = batch ? await call('updates', { revision }) : await call('scan', { url: repo })
+    assert.equal(scan.items.find((i) => i.name === 'alpha').status, 'update')
+    assert.equal(scan.items.find((i) => i.name === 'alpha').projectLink, true)
+    const input = { revision, token: scan.token }
+    const next = batch
+      ? await call('update', { ...input, names: ['alpha'] })
+      : await call('install', { ...input, paths: ['skills/a'] })
+    assert.equal(next.items[0].commit, commit)
+    assert.notEqual(next.items[0].id, items[0].id)
+    assert.equal(
+      readFileSync(join(dir, 'git-skills/snapshots', next.items[0].id, 'refs/help.txt'), 'utf8'),
+      'two',
+    )
+    assert.equal(realpathSync(scope.candidates[0].resourceBase.path), realpathSync(join(repo, 'skills/a')))
+  })
+}
+
+test('project symlink still reserves the command for first install and rename', async (t) => {
+  const { project, call, rpc, repo } = await projectHost(t)
+  project()
+  const scan = await call('scan', { url: repo })
+  assert.equal(scan.items.find((i) => i.name === 'alpha').status, 'conflict')
+  const input = { token: scan.token, revision: 'initial' }
+  assert.equal((await rpc('install', { ...input, paths: ['skills/a'] })).ok, false)
+  const { revision, items } = await call('install', { ...input, paths: ['skills/b'] })
+  const rename = await rpc('rename', { revision, id: items[0].id, name: 'beta', alias: 'alpha' })
+  assert.equal(rename.ok, false)
+  assert.equal((await call('list')).revision, revision)
+})
+
+test('project symlink cannot mask an unrelated skill in the same or another scope', async (t) => {
+  const { installed, project, call, rpc, ctx } = await projectHost(t)
+  const other = fixture(t)
+  const { revision } = await installed()
+  const scope = project()
+  const { token, items } = await call('updates', { revision })
+  assert.equal(items[0].status, 'update')
+  const blocked = async () => {
+    assert.equal((await call('recheck', { token })).items[0].status, 'conflict')
+    assert.equal((await rpc('update', { token, revision, names: ['alpha'] })).ok, false)
+    assert.equal((await call('list')).revision, revision)
+  }
+  project(other.repo, scope)
+  await blocked()
+  const hidden = scope.candidates.pop()
+  rmSync(hidden.resourceBase.path)
+  const foreign = project(other.repo)
+  await blocked()
+  ctx.agents.list = () => [foreign, scope]
+  await blocked()
+})
+
+test('project symlink retargeted during staging rolls back despite cached host paths', async (t) => {
+  const { installed, project, call, rpc, ctx, dir, events } = await projectHost(t)
+  const other = fixture(t)
+  const { revision, items } = await installed()
+  const link = project().candidates[0].resourceBase.path
+  const scan = await call('updates', { revision })
+  assert.equal(scan.items[0].status, 'update')
+  const snapshots = join(dir, 'git-skills/snapshots')
+  const snapshot = ctx.skills.snapshot
+  let changed = false
+  ctx.skills.snapshot = async (options) => {
+    if (!changed && readdirSync(snapshots).length === 2) {
+      rmSync(link)
+      symlinkSync(join(other.repo, 'skills/a'), link, 'dir')
+      changed = true
+    }
+    return snapshot(options)
+  }
+  events.length = 0
+  const result = await rpc('update', { revision, token: scan.token, names: ['alpha'] })
+  assert.equal(changed, true)
+  assert.equal(result.ok, false)
+  assert.deepEqual(result.error.details, { conflict: 'alpha' })
+  assert.equal((await call('list')).revision, revision)
+  assert.deepEqual(readdirSync(snapshots), [items[0].id])
+  assert.deepEqual(events, [])
+})
 
 test('an incomplete catalog keeps the pinned preview and rechecks without another Git fetch', async (t) => {
   let complete = false
