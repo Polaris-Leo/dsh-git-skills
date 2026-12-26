@@ -89,6 +89,15 @@
 .gs-panel .gs-meta.gs-update-notice {
   color: var(--dsw-alias-state-warn-primary);
 }
+.gs-panel .gs-suggestions {
+  color: var(--dsw-alias-label-secondary);
+}
+.gs-panel .gs-repo .gs-suggestions {
+  margin-top: 10px;
+}
+.gs-panel .gs-suggestions .gs-fill {
+  flex: 1 1 260px;
+}
 .gs-panel .gs-occupation {
   margin-top: 6px;
   padding: 8px 12px;

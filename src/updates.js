@@ -74,11 +74,12 @@ export class UpdateBatch {
 
   // Keys are the commands shown in this preview. Keep the original install
   // record and row order when changing a key, including for root-level skills.
-  replaceItem(item, next) {
+  replaceItems(changes) {
     this.entries = new Map(
-      Array.from(this.entries, ([key, entry]) =>
-        entry.item === item ? [next.name, { ...entry, item: next }] : [key, entry],
-      ),
+      Array.from(this.entries, ([key, entry]) => {
+        const next = changes.get(entry.item)
+        return next ? [next.name, { ...entry, item: next }] : [key, entry]
+      }),
     )
   }
 

@@ -77,12 +77,17 @@ export function restoreBinding(item, old) {
 }
 
 export function withAlias(item, alias, external, installed, scan) {
-  const raw = declaredName(item)
-  const initial = item.defaultName ?? item.name
-  const name = alias === null ? initial : command(alias)
+  const name = alias === null ? (item.defaultName ?? item.name) : command(alias)
   check(alias === null || validCommand(name), commandHint)
   check(name !== item.name, '调用标识未改变。')
   assertAvailable(name, external, installed, scan)
+  return bindName(item, name)
+}
+
+// Only use a validated alias or a name allocated from the preview's shared set.
+export function bindName(item, name) {
+  const raw = declaredName(item)
+  const initial = item.defaultName ?? item.name
   const next = { ...item, name, originalName: raw, aliasBase: callName(raw), defaultName: initial }
   if (name === initial) {
     delete next.defaultName

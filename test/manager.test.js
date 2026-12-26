@@ -1828,3 +1828,175 @@ test('an update preview expiring during the final catalog check cannot commit a 
   assert.deepEqual(m.load(), before)
   assert.deepEqual(readdirSync(join(f.dir, 'snapshots')).sort(), before.items.map((i) => i.id).sort())
 })
+
+test('bulk suggestions share one fresh catalog and reserve truncated names across repositories', async (t) => {
+  const a = fixture(t),
+    b = fixture(t)
+  // Both names need the same 62-character stem when a suffix is appended.
+  const stem = 's'.repeat(62)
+  const left = stem + 'a',
+    right = stem + 'b'
+  a.write('skills/a/SKILL.md', a.skill(left))
+  a.write('skills/b/SKILL.md', a.skill(stem + '-2'))
+  b.write('skills/a/SKILL.md', b.skill(right))
+  a.commit()
+  b.commit()
+  const m = new Manager(a.dir)
+  await installPair(m, a.repo)
+  const second = await installFrom(m, b.repo, ['skills/a', 'skills/b'])
+  const { revision } = await m.run('toggle', { revision: second.revision, name: stem + '-2', enabled: false })
+  const before = m.load()
+  for (const f of [a, b]) f.write('skills/a/refs/help.txt', 'next')
+  b.write('skills/b/v2.md', 'next')
+  const commits = [a.commit(), b.commit()]
+  const external = new Set([left, right, 'beta'])
+  m.external = async () => external
+  const scan = await editUpdate(m, await checkUpdates(m), 'beta', stem + '-3')
+  const { token } = scan
+  const until = m.lookup(token).until
+  const targets = scan.items.filter((i) => i.suggestion).map((i) => i.updateFrom)
+  assert.deepEqual(new Set(targets), new Set([left, right]))
+  external.add(stem + '-4')
+  let reads = 0
+  m.external = async () => {
+    reads++
+    return external
+  }
+  m.fetchSource = async () => assert.fail('must reuse the checked files')
+  const result = await m.run('applyUpdateSuggestions', { revision, token, targets })
+  assert.equal(reads, 1)
+  assert.notEqual(result.token, token)
+  assert.equal(m.lookup(result.token).until, until)
+  await assert.rejects(m.run('recheck', { token }), /过期/)
+  const rows = [left, right].map((name) => result.items.find((i) => i.updateFrom === name))
+  const names = rows.map((i) => i.name)
+  assert.deepEqual(names.slice().sort(), [stem + '-5', stem + '-6'])
+  assert.ok(rows.every((i) => i.path === 'skills/a' && i.status === 'update' && !i.occupants))
+  assert.equal(result.items.find((i) => i.updateFrom === 'beta').name, stem + '-3')
+  assert.deepEqual(m.load(), before)
+  const save = () => m.run('update', { revision, token: result.token, names })
+  external.add(names[1])
+  await assert.rejects(save(), /冲突/)
+  assert.deepEqual(m.load(), before)
+  external.delete(names[1])
+  const { items } = await save()
+  assert.deepEqual(
+    names.map((name) => items.find((i) => i.name === name).commit),
+    commits,
+  )
+  for (const old of before.items.filter((i) => !targets.includes(i.name)))
+    assert.equal(items.find((i) => i.name === old.name).id, old.id)
+})
+
+test('bulk suggestions in a scan reject invalid targets atomically and skip unrelated rows', async (t) => {
+  const f = fixture(t)
+  f.write('skills/c/SKILL.md', f.skill('gamma'))
+  f.commit()
+  const m = new Manager(f.dir)
+  const { revision } = await installFrom(m, f.repo, ['skills/a', 'skills/b', 'skills/c'])
+  const before = m.load()
+  for (const k of ['a', 'b']) f.write('skills/' + k + '/next.md', 'v2')
+  f.write('skills/c/SKILL.md', f.skill('changed'))
+  f.write('other/SKILL.md', f.skill('alpha-2'))
+  f.commit()
+  const external = new Set(['alpha', 'beta', 'changed'])
+  m.external = async () => external
+  const scan = await m.run('scan', { url: f.repo })
+  const { token } = await editUpdate(m, scan, 'beta', 'custom')
+  external.add('custom')
+  const { items } = await m.run('recheck', { token })
+  const apply = (targets) => m.run('applyUpdateSuggestions', { token, revision, targets })
+  for (const targets of [
+    [],
+    ['alpha', 'alpha'],
+    ['alpha', 'custom'],
+    ['alpha', 'gamma'],
+    ['alpha', 'changed'],
+    ['alpha', 'alpha-2'],
+  ])
+    await assert.rejects(apply(targets))
+  m.external = async () => null
+  await assert.rejects(apply(['alpha', 'beta']), /目录/)
+  m.external = async () => external
+  assert.deepEqual((await m.run('recheck', { token })).items, items)
+  const edited = await apply(['alpha', 'beta'])
+  const row = (path) => edited.items.find((i) => i.path === path)
+  assert.equal(row('skills/a').name, 'alpha-3')
+  assert.equal(row('skills/b').name, 'custom-2')
+  assert.equal(row('skills/b').updateFrom, 'beta')
+  assert.equal(row('skills/c').status, 'conflict')
+  assert.equal(row('other').status, 'new')
+  assert.deepEqual(m.load(), before)
+  await assert.rejects(m.run('install', { revision, token, paths: ['skills/a'] }), /过期/)
+  const result = await m.run('install', { revision, token: edited.token, paths: ['skills/a', 'skills/b'] })
+  assert.deepEqual(
+    result.items.map((i) => i.name),
+    ['alpha-3', 'custom-2', 'gamma'],
+  )
+})
+
+test('bulk suggestions retain a now-unblocked project link and only rename remaining conflicts', async (t) => {
+  const f = await projectHost(t)
+  const initial = await f.call('scan', { url: f.repo })
+  const { revision } = await f.call('install', {
+    token: initial.token,
+    revision: 'initial',
+    paths: ['skills/a', 'skills/b'],
+  })
+  for (const k of ['a', 'b']) f.write('skills/' + k + '/next.md', 'v2')
+  f.commit()
+  const scope = f.project()
+  f.project(fixture(t).repo, scope)
+  const snapshot = f.ctx.skills.snapshot
+  f.ctx.skills.snapshot = async (opts) =>
+    opts.scope ? snapshot(opts) : { complete: true, skills: [{ name: 'beta', provider: 'other' }] }
+  const { token, items } = await f.call('updates', { revision })
+  assert.ok(items.every((i) => i.status === 'conflict'))
+  rmSync(scope.candidates.pop().resourceBase.path)
+  const response = await f.rpc('applyUpdateSuggestions', { revision, token, targets: ['alpha', 'beta'] })
+  assert.equal(response.ok, true, response.error?.message)
+  const updated = response.value
+  assert.deepEqual(
+    updated.items.map((i) => i.name),
+    ['alpha', 'beta-2'],
+  )
+  assert.equal(updated.items[0].projectLink, true)
+  assert.ok(updated.items.every((i) => i.status === 'update'))
+})
+
+test('both save checks report every late conflict for one bulk retry without fetching', async (t) => {
+  const f = fixture(t)
+  const m = new Manager(f.dir)
+  const { revision, items } = await installPair(m, f.repo)
+  const before = m.load()
+  for (const k of ['a', 'b']) f.write('skills/' + k + '/v2.md', 'next')
+  const commit = f.commit()
+  const { token } = await checkUpdates(m)
+  m.fetchSource = async () => assert.fail('unexpected fetch')
+  const signal = new AbortController().signal
+  const rpc = endpoint(m, () => true, signal)
+  const names = ['alpha', 'beta']
+  const taken = new Set([...names, 'beta-2'])
+  for (const blockAt of [1, 2]) {
+    let reads = 0
+    m.external = async () => (++reads >= blockAt ? taken : new Set())
+    const result = await rpc('update', { revision, token, names }, signal, { principal: { kind: 'owner' } })
+    assert.equal(result.ok, false)
+    const { conflict, conflicts } = result.error.details
+    assert.equal(conflict, 'alpha')
+    assert.deepEqual(
+      conflicts?.map((i) => i.conflict),
+      names,
+    )
+    assert.deepEqual(
+      conflicts.map((i) => i.suggestion),
+      ['alpha-2', 'beta-3'],
+    )
+    assert.ok(conflicts.every((i) => i.occupants.length))
+    assert.deepEqual(m.load(), before)
+    assert.deepEqual(readdirSync(join(f.dir, 'snapshots')).sort(), items.map((i) => i.id).sort())
+  }
+  const next = await m.run('applyUpdateSuggestions', { token, revision, targets: names })
+  const updated = await m.run('update', { revision, token: next.token, names: ['alpha-2', 'beta-3'] })
+  assert.ok(updated.items.every((i) => i.commit === commit))
+})
