@@ -13,6 +13,7 @@ import {
   strictNames,
   withAlias,
 } from './names.js'
+import { gitOccupant, occupants } from './conflicts.js'
 import { projectUpdate } from './project-links.js'
 import { UpdateBatch } from './updates.js'
 import { detectProxy } from './proxy.js'
@@ -22,23 +23,26 @@ const expired = '扫描已过期，请重新扫描。'
 const provider = 'git-skills'
 class CatalogUnavailable extends Notice {}
 class NameConflict extends Notice {
-  constructor(name) {
-    super('/' + name + ' 出现同名冲突，本次未保存。请检查项目链接和其他技能源后重新核对。')
+  constructor(name, sources) {
+    super('/' + name + ' 出现同名冲突，本次未保存。请按占用来源的提示处理后重新核对。')
     this.conflict = name
+    this.occupants = sources
   }
 }
 const preview = (raw) => (raw.length > 65536 ? raw.slice(0, 65536) + '\n…（已截断）' : raw)
 
 function classify(item, source, installed, external) {
   const location = installed.find((row) => sameLocation(row, source, item.path))
-  if (location && (location.name !== item.name || declaredName(location) !== declaredName(item)))
-    return 'conflict'
   const old = installed.find((row) => row.name === item.name)
-  if (external?.has(item.name) && !projectUpdate(external, old)) return 'conflict'
-  if (!old) return external ? 'new' : 'pending'
-  if (old !== location) return 'conflict'
-  if (old.tree === item.tree) return 'same'
-  return external ? 'update' : 'pending'
+  const moved = location && (location !== old || declaredName(location) !== declaredName(item))
+  if (moved || old !== location || (external?.has(item.name) && !projectUpdate(external, old))) {
+    const sources = occupants(item.name, external, old !== location ? old : undefined)
+    if (moved) sources.unshift(gitOccupant(location, true))
+    return { status: 'conflict', occupants: sources }
+  }
+  if (!old) return { status: external ? 'new' : 'pending' }
+  if (old.tree === item.tree) return { status: 'same' }
+  return { status: external ? 'update' : 'pending' }
 }
 
 export class Manager {
@@ -269,12 +273,12 @@ export class Manager {
       issues,
       catalogReady: external !== null,
       items: scan.items.map(({ files, ...item }) => {
-        const status = classify(item, source, this.state.items, external)
+        const result = classify(item, source, this.state.items, external)
         return {
           ...item,
           canRename: !!external && !this.state.items.some((row) => sameLocation(row, source, item.path)),
-          status,
-          ...(status === 'update' && external.has(item.name) ? { projectLink: true } : {}),
+          ...result,
+          ...(result.status === 'update' && external.has(item.name) ? { projectLink: true } : {}),
         }
       }),
     }
@@ -293,10 +297,7 @@ export class Manager {
     signal?.throwIfAborted()
     this.refresh()
     this.lookup(input.token)
-    const used = new Set(external)
-    for (const row of this.state.items) used.add(row.name)
-    for (const other of scan.items) used.add(other.name)
-    const next = withAlias(item, input.alias, used)
+    const next = withAlias(item, input.alias, external, this.state.items, scan)
     // A stale preview must never install a different command than the one it showed.
     const items = scan.items.map((row) => (row === item ? next : row))
     this.expire(input.token)
@@ -450,8 +451,8 @@ export class Manager {
         for (const { item, objects, source, commit } of selected) {
           check(!names.has(item.name), '请选择有效且名称不重复的技能。')
           names.add(item.name)
-          const status = classify(item, source, old, external)
-          if (status === 'conflict') throw new NameConflict(item.name)
+          const { status, occupants: sources } = classify(item, source, old, external)
+          if (status === 'conflict') throw new NameConflict(item.name, sources)
           check(status === 'update' || (!updating && status === 'new'), '技能已安装或与现有技能同名。')
           const id = randomUUID()
           const dir = this.location(id)
@@ -487,9 +488,7 @@ export class Manager {
         if (action === 'remove') items = items.filter((i) => i !== target)
         else if (action === 'rename') {
           check(target.id === input.id, stale)
-          const used = new Set(await this.requireCatalog(signal))
-          for (const row of items) used.add(row.name)
-          const next = withAlias(target, input.alias, used)
+          const next = withAlias(target, input.alias, await this.requireCatalog(signal), items)
           names.add(next.name)
           items = items.map((row) => (row === target ? next : row))
         } else {
@@ -507,13 +506,12 @@ export class Manager {
         const external = await this.requireCatalog(signal, targets)
         check(version === this.registryVersion, stale)
         if (action === 'rename') {
-          const used = new Set(external)
-          for (const row of old) used.add(row.name)
-          for (const name of names) assertAvailable(name, used)
+          for (const name of names) assertAvailable(name, external, old)
         } else {
           for (const name of names) {
             const previous = old.find((i) => i.name === name)
-            if (external.has(name) && !projectUpdate(external, previous, true)) throw new NameConflict(name)
+            if (external.has(name) && !projectUpdate(external, previous, true))
+              throw new NameConflict(name, occupants(name, external))
           }
         }
       }
@@ -562,9 +560,9 @@ export function endpoint(manager, writable, lifetime) {
             e instanceof CatalogUnavailable
               ? { issues: e.issues }
               : e instanceof NameConflict
-                ? { conflict: e.conflict }
+                ? { conflict: e.conflict, occupants: e.occupants }
                 : e instanceof Notice && e.suggestion
-                  ? { suggestion: e.suggestion }
+                  ? { suggestion: e.suggestion, occupants: e.occupants }
                   : {},
         },
       }

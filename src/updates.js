@@ -1,4 +1,5 @@
 import { binding, declaredName } from './names.js'
+import { occupants } from './conflicts.js'
 import { projectUpdate } from './project-links.js'
 import { check, Notice } from './git.js'
 
@@ -72,24 +73,21 @@ export class UpdateBatch {
   }
 
   describe(external) {
-    return Array.from(this.entries.values(), ({ old, item, commit, reason }) => ({
-      ...binding(old),
-      path: old.path,
-      source: old.source,
-      enabled: old.enabled,
-      previous: old.commit,
-      commit,
-      reason,
-      ...(item && projectUpdate(external, old) ? { projectLink: true } : {}),
-      status: reason
-        ? 'skipped'
-        : !item
-          ? 'same'
-          : !external
-            ? 'pending'
-            : external.has(old.name) && !projectUpdate(external, old)
-              ? 'conflict'
-              : 'update',
-    }))
+    return Array.from(this.entries.values(), ({ old, item, commit, reason }) => {
+      const linked = item && projectUpdate(external, old)
+      const blocked = item && external?.has(old.name) && !linked
+      return {
+        ...binding(old),
+        path: old.path,
+        source: old.source,
+        enabled: old.enabled,
+        previous: old.commit,
+        commit,
+        reason,
+        ...(linked ? { projectLink: true } : {}),
+        ...(blocked ? { occupants: occupants(old.name, external) } : {}),
+        status: reason ? 'skipped' : !item ? 'same' : !external ? 'pending' : blocked ? 'conflict' : 'update',
+      }
+    })
   }
 }

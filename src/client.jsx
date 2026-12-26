@@ -4,6 +4,7 @@ import { InstalledList, Branch, repoName } from './installed-list.jsx'
 import { FeatureControls } from './feature-controls.jsx'
 import { ProjectLinkNotice, UpdateReview } from './update-review.jsx'
 import { Diagnosis } from './diagnosis.jsx'
+import { ConflictInfo } from './conflict-info.jsx'
 import { filterSkills, replacementNotice, splitSelection, updateNames, visibleRemoval } from './selection.js'
 import { useState, useEffect } from 'react'
 import { Button, Input, Switch, Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
@@ -161,13 +162,16 @@ function Panel({ connection }) {
       if (response.ok) await done(response.value)
       else if (rejected && response.error?.code === 'git-skills/rejected') rejected(response.error)
       else if (['update', 'install'].includes(action) && response.error?.details?.conflict) {
-        const name = response.error.details.conflict
+        const { conflict: name, occupants } = response.error.details
         const blocked = (item) => item.name === name && available(item)
         const keys = new Set(scan.items.filter(blocked).map((i) => (scan.batch ? i.name : i.path)))
+        if (!scan.batch && !rows.some(blocked)) filter('/' + name)
         choose((selected) => selected.filter((key) => !keys.has(key)))
         setScan({
           ...scan,
-          items: scan.items.map((i) => (blocked(i) ? { ...i, status: 'conflict', projectLink: false } : i)),
+          items: scan.items.map((i) =>
+            blocked(i) ? { ...i, status: 'conflict', projectLink: false, occupants } : i,
+          ),
         })
         notify(response.error.message)
       } else if (['update', 'install'].includes(action) && Array.isArray(response.error?.details?.issues)) {
@@ -318,7 +322,13 @@ function Panel({ connection }) {
       },
       (error) => {
         edit(
-          (current) => current && { ...current, error: error.message, suggestion: error.details?.suggestion },
+          (current) =>
+            current && {
+              ...current,
+              error: error.message,
+              suggestion: error.details?.suggestion,
+              occupants: error.details?.occupants,
+            },
         )
         if (!error.details?.suggestion) fail(error.message)
       },
@@ -357,7 +367,11 @@ function Panel({ connection }) {
           ) : (
             <strong>{i.name}</strong>
           )}
-          {scan && <span className={'gs-badge gs-' + i.status}>{labels[i.status]}</span>}
+          {scan && (
+            <span className={'gs-badge gs-' + i.status}>
+              {i.occupants?.some((source) => source.kind === 'location') ? '位置冲突' : labels[i.status]}
+            </span>
+          )}
           <span className="gs-fill" />
           {(!scan || i.canRename) &&
             draft?.key !== key &&
@@ -397,12 +411,13 @@ function Panel({ connection }) {
           />
         )}
         {i.projectLink && <ProjectLinkNotice />}
-        {i.status === 'conflict' && (
-          <div className="gs-meta">
-            {i.canRename
-              ? '调用标识已被占用，可修改标识后安装。'
-              : '调用标识或安装路径已被占用，请核对原名和来源。已有技能不会被覆盖。'}
-          </div>
+        {i.status === 'conflict' && draft?.key !== key && (
+          <ConflictInfo
+            name={i.name}
+            occupants={i.occupants}
+            canRename={i.canRename}
+            catalogReady={scan.catalogReady}
+          />
         )}
         <div className="gs-desc">{i.description}</div>
         <div className="gs-meta">
