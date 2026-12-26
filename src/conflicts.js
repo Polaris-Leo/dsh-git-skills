@@ -133,7 +133,15 @@ export function occupants(name, external, installed, scan) {
   if (external?.has(name)) {
     for (const source of external.occupants?.get(name) ?? [unknown]) append(result, source)
   }
-  if (scan) {
+  if (scan?.batch) {
+    const entry = scan.batch.entries.get(name)
+    if (entry?.item && !installed)
+      append(result, {
+        kind: 'update',
+        label: '本次更新',
+        location: gitLocation(entry.source, entry.item.path),
+      })
+  } else if (scan) {
     for (const item of scan.items) {
       if (item.name !== name) continue
       if (

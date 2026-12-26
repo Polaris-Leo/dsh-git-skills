@@ -433,3 +433,15 @@
 .gs-panel .gs-name-editor code {
   color: var(--accent);
 }
+.gs-panel .gs-update-alias {
+  margin-top: 6px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.gs-panel .gs-update-alias button,
+.gs-panel .gs-name-editor button {
+  max-width: 100%;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

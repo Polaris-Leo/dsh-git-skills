@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  afterUpdateAlias,
   enabledUpdateChoice,
   enabledUpdateNames,
   filterSkills,
@@ -271,4 +272,41 @@ test('enabled-only choice keeps mixed updates limited to enabled skills without 
     notice: '',
   })
   assert.deepEqual(scan, snapshot, 'scan items are not mutated')
+})
+
+test('a resolved update selects only that item in addition to valid manual choices', () => {
+  const conflict = item('alpha', { path: '.', updateFrom: 'alpha', status: 'conflict' })
+  const next = {
+    batch: true,
+    items: [
+      { ...conflict, name: 'alpha-3', status: 'update' },
+      item('beta', { status: 'update', path: '.' }),
+      item('gamma', { status: 'update', path: '.' }),
+      item('delta', { status: 'conflict' }),
+    ],
+  }
+  const chosen = ['beta', 'delta']
+  assert.deepEqual(afterUpdateAlias(next, chosen, conflict), ['alpha-3', 'beta'])
+  assert.deepEqual(chosen, ['beta', 'delta'])
+  const staged = next.items[0]
+  const edit = { ...next, items: [{ ...staged, name: 'again' }, ...next.items.slice(1)] }
+  assert.deepEqual(afterUpdateAlias(edit, ['beta'], staged), ['beta'])
+  assert.deepEqual(afterUpdateAlias(edit, ['alpha-3', 'beta'], staged), ['again', 'beta'])
+  const undo = { ...next, items: [conflict, ...next.items.slice(1)] }
+  assert.deepEqual(afterUpdateAlias(undo, ['alpha-3', 'beta'], staged), ['beta'])
+})
+
+test('scan updates stay keyed by path and searchable by the installed command after an edit', () => {
+  const old = item('custom', { updateFrom: 'custom', status: 'conflict', path: 'one' })
+  const resolved = { ...old, name: 'replacement', originalName: 'origin', status: 'update' }
+  const next = {
+    items: [
+      resolved,
+      item('beta', { path: 'two', status: 'new' }),
+      item('gamma', { path: 'three', status: 'new' }),
+    ],
+  }
+  assert.deepEqual(afterUpdateAlias(next, ['two'], old), ['one', 'two'])
+  assert.deepEqual(afterUpdateAlias(next, ['two'], resolved), ['two'])
+  assert.deepEqual(filterSkills(next.items, '/custom'), [resolved])
 })

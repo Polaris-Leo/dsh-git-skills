@@ -383,6 +383,7 @@ test('project symlink retargeted during staging rolls back despite cached host p
   assert.equal(result.ok, false)
   assert.deepEqual(result.error.details, {
     conflict: 'alpha',
+    suggestion: 'alpha-2',
     occupants: [{ kind: 'project', label: '工作区 · workspace-0', location: '.dsh/skills/alpha' }],
   })
   assert.equal((await call('list')).revision, revision)
@@ -1531,4 +1532,299 @@ test('a changed upstream name and a separate occupant of the new name are both e
   assert.match(moved.occupants[0].label, /alpha/)
   assert.match(moved.occupants[1].location, /skills\/b/)
   assert.equal(scan.items.find((i) => i.path === 'skills/b').status, 'same')
+})
+
+function editUpdate(m, scan, name, alias) {
+  const { path } = scan.items.find((i) => i.name === name)
+  return m.run('setUpdateAlias', { token: scan.token, revision: m.state.revision, path, name, alias })
+}
+
+test('inline update alias commits only with the pinned upgrade and preserves settings and disabled state', async (t) => {
+  const f = fixture(t)
+  f.write(featureFile, JSON.stringify(featureSpec))
+  f.commit()
+  const external = new Set()
+  const m = new Manager(f.dir, async () => external)
+  const initial = await installPair(m, f.repo)
+  const { name, id } = initial.items[0]
+  await m.run('setFeature', {
+    name,
+    id,
+    revision: initial.revision,
+    key: 'notes',
+    previous: 'off',
+    value: 'on',
+  })
+  const { revision } = await m.run('toggle', { name, enabled: false, revision: initial.revision })
+  const before = m.load()
+  f.write('skills/a/SKILL.md', f.skill(name) + ' v2')
+  const commit = f.commit()
+  external.add(name)
+  const scan = await checkUpdates(m, name)
+  const item = scan.items.find((i) => i.name === name)
+  assert.equal(item.status, 'conflict')
+  assert.equal(item.suggestion, 'alpha-2')
+  let changes = 0
+  m.invalidate = () => changes++
+  rmSync(f.repo, { recursive: true })
+  const edited = await editUpdate(m, scan, name, item.suggestion)
+  assert.notEqual(edited.token, scan.token)
+  await assert.rejects(m.run('update', { revision, token: scan.token, names: [name] }), /过期/)
+  const rechecked = await m.run('recheck', { token: edited.token })
+  const row = rechecked.items.find((i) => i.updateFrom === name)
+  assert.equal(row.status, 'update')
+  assert.equal(row.name, 'alpha-2')
+  assert.equal(row.commit, commit)
+  assert.equal(row.occupants, undefined)
+  assert.equal(await m.run('preview', { token: rechecked.token, name: row.name }), f.skill(name) + ' v2')
+  assert.deepEqual(m.load(), before)
+  assert.equal(changes, 0)
+  await m.run('update', { token: rechecked.token, revision, names: [row.name] })
+  assert.equal(changes, 1)
+  const after = await new Manager(f.dir).run('list')
+  assert.deepEqual(
+    after.items.map((i) => i.name),
+    ['alpha-2', 'beta'],
+  )
+  const [renamed, untouched] = after.items
+  assert.equal(untouched.id, initial.items[1].id)
+  assert.notEqual(renamed.id, id)
+  assert.equal(renamed.enabled, false)
+  assert.equal(renamed.features[0].value, 'on')
+  assert.equal(renamed.originalName, name)
+  assert.equal(renamed.defaultName, name)
+  assert.equal(renamed.commit, commit)
+  assert.deepEqual(readdirSync(join(f.dir, 'preferences')), [renamed.id])
+  assert.equal(await m.run('preview', { name: renamed.name }), f.skill(name) + ' v2')
+})
+
+test('inline update aliases avoid disabled commands, external names and other pending aliases across sources', async (t) => {
+  const a = fixture(t),
+    b = fixture(t)
+  a.write('skills/b/SKILL.md', a.skill('alpha-2'))
+  a.commit()
+  b.write('skills/a/SKILL.md', b.skill('gamma'))
+  b.commit()
+  const external = new Set()
+  const m = new Manager(a.dir, async () => external)
+  const first = await installPair(m, a.repo)
+  const second = await installFrom(m, b.repo, ['skills/a'])
+  const { revision } = await m.run('toggle', { name: 'alpha-2', enabled: false, revision: second.revision })
+  for (const f of [a, b]) f.write('skills/a/refs/help.txt', 'updated')
+  const commit = a.commit()
+  b.commit()
+  for (const name of ['alpha', 'alpha-3', 'gamma']) external.add(name)
+  let scan = await checkUpdates(m)
+  const alpha = () => scan.items.find((i) => i.updateFrom === 'alpha')
+  assert.equal(scan.total, 2)
+  assert.equal(alpha().suggestion, 'alpha-4')
+  scan = await editUpdate(m, scan, 'gamma', 'alpha-4')
+  assert.equal(alpha().suggestion, 'alpha-5')
+  for (const taken of ['alpha-2', 'alpha-3', 'alpha-4']) {
+    await assert.rejects(editUpdate(m, scan, 'alpha', taken), (error) => {
+      assert.match(error.message, /占用/)
+      assert.ok(error.occupants.length)
+      assert.ok(error.suggestion && !external.has(error.suggestion))
+      assert.ok(!scan.items.some((item) => item.name === error.suggestion))
+      return true
+    })
+  }
+  scan = await editUpdate(m, scan, 'alpha', alpha().suggestion)
+  assert.equal(alpha().name, 'alpha-5')
+  assert.equal(alpha().source.url, a.repo)
+  const result = await m.run('update', { token: scan.token, revision, names: ['alpha-5'] })
+  assert.deepEqual(
+    result.items.map((i) => i.name),
+    ['alpha-2', 'alpha-5', 'gamma'],
+  )
+  const [disabled, selected, unselected] = result.items
+  assert.equal(disabled.id, first.items[1].id)
+  assert.equal(disabled.enabled, false)
+  assert.equal(selected.source.url, a.repo)
+  assert.equal(selected.commit, commit)
+  assert.equal(unselected.id, second.items.find((i) => i.name === 'gamma').id)
+  assert.equal(unselected.source.url, b.repo)
+})
+
+test('inline update alias in a repository scan preserves a previous custom binding and avoids new candidates', async (t) => {
+  const f = fixture(t)
+  const external = new Set()
+  const m = new Manager(f.dir, async () => external)
+  const current = await installFrom(m, f.repo, ['skills/a'])
+  const { revision } = await m.run('rename', {
+    id: current.items[0].id,
+    name: 'alpha',
+    alias: 'tools',
+    revision: current.revision,
+  })
+  f.write('skills/a/SKILL.md', f.skill('alpha') + ' v2')
+  f.write('dup/SKILL.md', f.skill('tools-2'))
+  const commit = f.commit()
+  external.add('tools')
+  let scan = await m.run('scan', { url: f.repo })
+  const updated = () => scan.items.find((i) => i.path === 'skills/a')
+  assert.equal(updated().status, 'conflict')
+  assert.equal(updated().suggestion, 'tools-3')
+  await assert.rejects(editUpdate(m, scan, 'beta', 'invalid-target'))
+  await assert.rejects(editUpdate(m, scan, 'tools', 'tools-2'), /占用/)
+  const original = scan.token
+  scan = await editUpdate(m, scan, 'tools', '/tools-v2')
+  assert.equal(updated().updateFrom, 'tools')
+  assert.equal(updated().name, 'tools-v2')
+  assert.equal(updated().status, 'update')
+  await assert.rejects(m.run('install', { token: original, revision, paths: ['skills/a'] }), /过期/)
+  await assert.rejects(
+    m.run('setScanAlias', {
+      token: scan.token,
+      revision,
+      name: 'beta',
+      path: 'skills/b',
+      alias: 'tools-v2',
+    }),
+    /占用/,
+  )
+  const result = await m.run('install', { token: scan.token, revision, paths: ['skills/a', 'skills/b'] })
+  assert.deepEqual(
+    result.items.map((i) => i.name),
+    ['beta', 'tools-v2'],
+  )
+  assert.equal(result.items[1].commit, commit)
+  assert.equal(result.items[1].originalName, 'alpha')
+  assert.equal(result.items[1].defaultName, 'alpha')
+  f.write('skills/a/refs/help.txt', 'next')
+  f.commit()
+  const next = await checkUpdates(new Manager(f.dir, async () => external))
+  assert.equal(next.items.find((i) => i.name === 'tools-v2').status, 'update')
+})
+
+test('inline update aliases can be edited, reverted or discarded without extending the preview lifetime', async (t) => {
+  const f = fixture(t)
+  const external = new Set()
+  const m = new Manager(f.dir, async () => external)
+  t.after(() => m.dispose())
+  const { revision } = await installPair(m, f.repo)
+  const before = m.load()
+  f.write('skills/a/refs/help.txt', 'next')
+  f.commit()
+  external.add('alpha')
+  const first = await checkUpdates(m)
+  const second = await checkUpdates(m)
+  const until = m.lookup(first.token).until
+  await assert.rejects(editUpdate(m, first, 'beta', 'not-an-upgrade'))
+  await assert.rejects(editUpdate(m, first, 'alpha', 'BAD!'), /小写/)
+  let scan = await editUpdate(m, first, 'alpha', 'one')
+  scan = await editUpdate(m, scan, 'one', 'two')
+  assert.equal(m.lookup(scan.token).until, until)
+  assert.equal(scan.items.find((i) => i.name === 'two').updateFrom, 'alpha')
+  scan = await editUpdate(m, scan, 'two', null)
+  const reverted = scan.items.find((i) => i.name === 'alpha')
+  assert.equal(reverted.status, 'conflict')
+  assert.equal(reverted.suggestion, 'alpha-2')
+  scan = await editUpdate(m, scan, 'alpha', 'discard-me')
+  await m.run('discard', { token: scan.token })
+  await assert.rejects(m.run('update', { token: scan.token, revision, names: ['discard-me'] }), /过期/)
+  const pending = await m.run('recheck', { token: second.token })
+  assert.equal(pending.items.find((i) => i.name === 'alpha').status, 'conflict')
+  m.lookup(second.token).until = Date.now() - 1
+  await assert.rejects(editUpdate(m, second, 'alpha', 'expired'), /过期/)
+  assert.deepEqual(m.load(), before)
+})
+
+test('inline update alias blocked during staging rolls back the whole batch and can be repaired in place', async (t) => {
+  const f = fixture(t)
+  f.write(featureFile, JSON.stringify(featureSpec))
+  f.commit()
+  const external = new Set()
+  const m = new Manager(f.dir, async () => external)
+  const { revision, items } = await installPair(m, f.repo)
+  const { id, name } = items[0]
+  await m.run('setFeature', { revision, id, name, key: 'notes', previous: 'off', value: 'on' })
+  const before = m.load()
+  for (const k of ['a', 'b']) f.write('skills/' + k + '/v2.md', 'next')
+  const expected = f.commit()
+  external.add('alpha')
+  const scan = await checkUpdates(m)
+  const edit = await editUpdate(m, scan, 'alpha', 'new-alpha')
+  rmSync(f.repo, { recursive: true })
+  const snapshots = join(f.dir, 'snapshots')
+  m.external = async () => {
+    if (readdirSync(snapshots).length > items.length && !external.has('new-alpha')) {
+      external.add('new-alpha')
+      m.registryVersion++
+    }
+    return external
+  }
+  const rpc = endpoint(m, () => true, new AbortController().signal)
+  const failed = await rpc(
+    'update',
+    { revision, token: edit.token, names: ['beta', 'new-alpha'] },
+    new AbortController().signal,
+    { principal: { kind: 'owner' } },
+  )
+  assert.equal(failed.ok, false)
+  const { conflict, suggestion, occupants } = failed.error.details
+  assert.match(failed.error.message, /直接换用新标识/)
+  assert.equal(conflict, 'new-alpha')
+  assert.equal(suggestion, 'new-alpha-2')
+  assert.ok(occupants.length)
+  assert.deepEqual(m.load(), before)
+  assert.deepEqual(readdirSync(snapshots).sort(), items.map((i) => i.id).sort())
+  assert.deepEqual(readdirSync(join(f.dir, 'preferences')), [id])
+  const repaired = await editUpdate(m, edit, conflict, suggestion)
+  const result = await m.run('update', { revision, token: repaired.token, names: ['beta', suggestion] })
+  assert.deepEqual(
+    result.items.map((i) => i.name),
+    ['beta', suggestion],
+  )
+  assert.ok(result.items.every((i) => i.commit === expected))
+  assert.equal(result.items[1].features[0].value, 'on')
+})
+
+test('inline update alias rejects a missing catalog, changed upstream identity or stale installation', async (t) => {
+  const f = fixture(t)
+  const m = new Manager(f.dir)
+  const { revision } = await installPair(m, f.repo)
+  const before = m.load()
+  f.write('skills/a/refs/help.txt', 'next')
+  f.write('skills/b/SKILL.md', f.skill('different'))
+  f.commit()
+  const external = new Set(['alpha', 'different'])
+  m.external = async () => external
+  const scan = await m.run('scan', { url: f.repo })
+  await assert.rejects(editUpdate(m, scan, 'different', 'not-an-upgrade'))
+  const batch = await checkUpdates(m)
+  m.external = async () => null
+  await assert.rejects(editUpdate(m, batch, 'alpha', 'other'), /目录/)
+  assert.deepEqual(m.load(), before)
+  m.external = async () => external
+  const edited = await editUpdate(m, batch, 'alpha', 'other')
+  const peer = new Manager(f.dir)
+  await peer.run('toggle', { revision, name: 'alpha', enabled: false })
+  await assert.rejects(m.run('update', { revision, token: edited.token, names: ['other'] }), /刷新|过期/)
+  const state = m.load()
+  assert.deepEqual(
+    state.items.map((i) => i.name),
+    ['alpha', 'beta'],
+  )
+  assert.equal(state.items[0].enabled, false)
+})
+
+test('an update preview expiring during the final catalog check cannot commit a rename', async (t) => {
+  const f = fixture(t)
+  const m = new Manager(f.dir)
+  const { revision } = await installPair(m, f.repo)
+  const before = m.load()
+  f.write('skills/a/refs/help.txt', 'next')
+  f.commit()
+  m.external = async () => new Set(['alpha'])
+  const scan = await checkUpdates(m)
+  const edited = await editUpdate(m, scan, 'alpha', 'changed')
+  let reads = 0
+  m.external = async () => {
+    if (++reads === 2) m.lookup(edited.token).until = Date.now() - 1
+    return new Set(['alpha'])
+  }
+  await assert.rejects(m.run('update', { revision, token: edited.token, names: ['changed'] }), /过期/)
+  assert.deepEqual(m.load(), before)
+  assert.deepEqual(readdirSync(join(f.dir, 'snapshots')).sort(), before.items.map((i) => i.id).sort())
 })

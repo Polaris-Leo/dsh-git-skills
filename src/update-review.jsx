@@ -1,15 +1,26 @@
-import { NameMapping } from './name-mapping.jsx'
 import * as React from 'react'
 import { Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
 import { Diagnosis } from './diagnosis.jsx'
-import { ConflictInfo } from './conflict-info.jsx'
 import { updateNames, enabledUpdateChoice } from './selection.js'
 
 export function ProjectLinkNotice() {
   return <div className="gs-desc">项目链接与已安装技能同源。仅更新 Git 快照，工作区仍优先使用项目副本。</div>
 }
 
-export function UpdateReview({ scan, chosen, choose, small, locked, back, recheck, apply, detail, preview }) {
+export function UpdateReview({
+  scan,
+  chosen,
+  choose,
+  small,
+  locked,
+  back,
+  recheck,
+  apply,
+  detail,
+  preview,
+  editing,
+  renderNames,
+}) {
   const options = updateNames(scan)
   const enabledChoice = enabledUpdateChoice(scan)
   const [updateNotice, setUpdateNotice] = React.useState('')
@@ -33,7 +44,7 @@ export function UpdateReview({ scan, chosen, choose, small, locked, back, rechec
           </div>
           {scan.catalogReady &&
             scan.items.some((i) => i.status === 'conflict') &&
-            small('重新核对同名项', recheck)}
+            small('重新核对同名项', recheck, editing)}
           {small('返回列表', back)}
         </div>
       </div>
@@ -60,7 +71,7 @@ export function UpdateReview({ scan, chosen, choose, small, locked, back, rechec
             {small(
               all ? '全部更新（' + chosen.length + '）' : '更新所选（' + chosen.length + '）',
               apply,
-              !chosen.length,
+              !chosen.length || editing,
               'primary',
             )}
           </div>
@@ -69,7 +80,10 @@ export function UpdateReview({ scan, chosen, choose, small, locked, back, rechec
               {updateNotice}
             </div>
           )}
-          <div className="gs-meta">更新保留启停状态。请先核对来源和提交，新版可能包含脚本与资源。</div>
+          <div className="gs-meta">
+            {editing && '请先应用或取消标识修改。'}
+            更新保留启停状态。请先核对来源和提交，新版可能包含脚本与资源。
+          </div>
         </div>
       )}
       {scan.items
@@ -78,7 +92,7 @@ export function UpdateReview({ scan, chosen, choose, small, locked, back, rechec
           const ready = i.status === 'update'
           const open = detail?.key === i.name
           return (
-            <div className="gs-row" key={i.name}>
+            <div className="gs-row" key={i.updateFrom ?? i.name}>
               <div className="gs-line">
                 {ready ? (
                   <Checkbox
@@ -108,17 +122,14 @@ export function UpdateReview({ scan, chosen, choose, small, locked, back, rechec
                 )}
                 {i.commit && small(open ? '收起' : '查看新版', () => preview(i, open))}
               </div>
-              <NameMapping item={i} />
               <div className="gs-meta">
                 {i.status === 'conflict' && '待更新仓库 · '}
                 {i.source.url} · {i.source.ref}
                 {i.path !== '.' && ' · ' + i.path}
               </div>
+              {renderNames(i)}
               {i.projectLink && <ProjectLinkNotice />}
               {i.reason && <div className="gs-desc">{i.reason}</div>}
-              {i.status === 'conflict' && (
-                <ConflictInfo name={i.name} occupants={i.occupants} catalogReady={scan.catalogReady} />
-              )}
               {open && <pre tabIndex="0">{detail.text}</pre>}
             </div>
           )

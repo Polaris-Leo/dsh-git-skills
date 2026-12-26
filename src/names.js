@@ -25,7 +25,7 @@ export const declaredName = (item) => item.originalName ?? item.name
 export const sameLocation = (installed, source, path) =>
   installed.source.url === source.url && installed.source.ref === source.ref && installed.path === path
 
-function availableName(base, used) {
+export function availableName(base, used) {
   if (!used.has(base)) return base
   for (let n = 2; ; n++) {
     const suffix = '-' + n
@@ -44,10 +44,19 @@ export function binding(item) {
   }
 }
 
-export function assertAvailable(name, external, installed, scan) {
+export function reservedNames(external, installed, scan) {
   const used = new Set(external)
   for (const row of installed) used.add(row.name)
-  if (scan) for (const item of scan.items) used.add(item.name)
+  if (scan?.batch) {
+    for (const name of scan.batch.entries.keys()) used.add(name)
+  } else if (scan) {
+    for (const item of scan.items) used.add(item.name)
+  }
+  return used
+}
+
+export function assertAvailable(name, external, installed, scan) {
+  const used = reservedNames(external, installed, scan)
   if (!used.has(name)) return
   const conflict = new Notice('/' + name + ' 已被占用，请换一个调用标识。')
   conflict.suggestion = availableName(name, used)
@@ -58,6 +67,13 @@ export function assertAvailable(name, external, installed, scan) {
     scan,
   )
   throw conflict
+}
+
+// Restore only the installed command. Keep the version, files and invocation
+// policy pinned by the update preview, even after several alias edits.
+export function restoreBinding(item, old) {
+  const { name, originalName, aliasBase, defaultName, ...candidate } = item
+  return { ...candidate, ...binding(old) }
 }
 
 export function withAlias(item, alias, external, installed, scan) {
