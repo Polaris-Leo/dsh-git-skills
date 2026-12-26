@@ -51,11 +51,26 @@ function classify(item, source, installed, external, final = false) {
   if (moved || other || (external?.has(item.name) && !linked)) {
     const sources = occupants(item.name, external, other)
     if (moved) sources.unshift(gitOccupant(location, true))
-    return { status: 'conflict', occupants: sources, previous }
+    return { status: 'conflict', occupants: sources, previous, canRename: !location }
   }
-  if (!previous) return { status: external ? 'new' : 'pending' }
+  if (!previous) return { status: external ? 'new' : 'pending', canRename: true }
   if (previous.tree === item.tree) return { status: 'same', previous }
   return { status: external ? 'update' : 'pending', previous, ...(linked ? { projectLink: true } : {}) }
+}
+
+// Reserve suffixes in scan order, including rows the user didn't submit.
+// A late conflict and a subsequent retry must agree on the name for each path.
+function describeScanItems(scan, installed, external, final = false) {
+  const used = reservedNames(external, installed, scan)
+  return scan.items.map(({ files, ...item }) => {
+    const { previous, canRename, ...result } = classify(item, scan.source, installed, external, final)
+    if (previous && previous.tree !== item.tree) result.updateFrom = previous.name
+    if (external && result.status === 'conflict' && (canRename || result.updateFrom)) {
+      result.suggestion = availableName(item.name, used)
+      used.add(result.suggestion)
+    }
+    return { ...item, canRename: !!external && !!canRename, ...result }
+  })
 }
 
 // Collect every conflict from the same catalog, even if all names became
@@ -64,12 +79,18 @@ function checkSelection(selected, scan, installed, external, final = false) {
   const conflicts = []
   const existing = new Map()
   let used
+  let suggestions
   for (const { item, source } of selected) {
     if (final && !external.has(item.name)) continue
     const { status, occupants, previous } = classify(item, source, installed, external, final)
     if (status === 'conflict') {
       const conflict = { conflict: item.name, occupants }
-      if (previous && previous.tree !== item.tree) {
+      if (!scan.batch) {
+        suggestions ??= new Map(
+          describeScanItems(scan, installed, external, final).map((i) => [i.path, i.suggestion]),
+        )
+        if (suggestions.get(item.path)) conflict.suggestion = suggestions.get(item.path)
+      } else if (previous && previous.tree !== item.tree) {
         used ??= reservedNames(external, installed, scan)
         conflict.suggestion = availableName(item.name, used)
         used.add(conflict.suggestion)
@@ -305,7 +326,6 @@ export class Manager {
       scan.items = allocateNames(scan.items, source, this.state.items, external)
       scan.namesReady = !!external
     }
-    const used = reservedNames(external, this.state.items, scan)
     return {
       token,
       source,
@@ -313,21 +333,7 @@ export class Manager {
       warnings,
       issues,
       catalogReady: external !== null,
-      items: scan.items.map(({ files, ...item }) => {
-        const { previous, ...result } = classify(item, source, this.state.items, external)
-        if (previous && previous.tree !== item.tree) {
-          result.updateFrom = previous.name
-          if (external && result.status === 'conflict') {
-            result.suggestion = availableName(item.name, used)
-            used.add(result.suggestion)
-          }
-        }
-        return {
-          ...item,
-          canRename: !!external && !this.state.items.some((row) => sameLocation(row, source, item.path)),
-          ...result,
-        }
-      }),
+      items: describeScanItems(scan, this.state.items, external),
     }
   }
 
@@ -354,6 +360,52 @@ export class Manager {
         ? restoreBinding(item, old)
         : withAlias(item, input.alias, external, this.state.items, scan)
     return this.replacePreviewItems(input.token, new Map([[item, next]]), external)
+  }
+
+  async applyScanSuggestions({ token, revision, paths, chosen = [] }, signal) {
+    const scan = this.lookup(token)
+    check(scan.revision === revision && !scan.batch && scan.namesReady, expired)
+    const invalid = '请选择本次扫描中尚未安装且可改名的技能。'
+    check(Array.isArray(paths) && paths.length && paths.length <= scan.items.length, invalid)
+    const targets = new Set(paths)
+    const rows = scan.items.filter((i) => targets.has(i.path))
+    check(targets.size === paths.length && rows.length === paths.length, invalid)
+    check(
+      Array.isArray(chosen) && chosen.length <= paths.length && chosen.every((p) => targets.has(p)),
+      invalid,
+    )
+    const external = await this.requireCatalog(signal, this.updateTargets(scan))
+    signal?.throwIfAborted()
+    this.refresh()
+    const current = this.describe(token, { external, issues: [] })
+    const used = reservedNames(external, this.state.items, scan)
+    const selected = new Set(chosen)
+    // Reserve a free original command for the selected path, even if it is
+    // hidden or comes last. Never take a name from a non-target preview row.
+    const keep = new Map()
+    const suggestions = new Map()
+    for (const item of current.items) {
+      // Keep per-row recommendations stable even when applying just one.
+      if (item.suggestion) {
+        suggestions.set(item.path, item.suggestion)
+        used.add(item.suggestion)
+      }
+      if (!targets.has(item.path)) keep.set(item.name, item)
+      else check(item.canRename, invalid)
+    }
+    for (const item of rows) {
+      if (suggestions.has(item.path)) continue
+      const owner = keep.get(item.name)
+      if (!owner || (targets.has(owner.path) && selected.has(item.path))) keep.set(item.name, item)
+    }
+    const changes = new Map()
+    for (const item of rows) {
+      if (keep.get(item.name) === item) continue
+      const name = suggestions.get(item.path) ?? availableName(item.name, used)
+      used.add(name)
+      changes.set(item, bindName(item, name))
+    }
+    return this.replacePreviewItems(token, changes, external)
   }
 
   async applyUpdateSuggestions(input, signal) {
@@ -490,6 +542,7 @@ export class Manager {
         return this.describe(token, catalog)
       }
       check(input.revision === this.state.revision, stale)
+      if (action === 'applyScanSuggestions') return await this.applyScanSuggestions(input, signal)
       if (action === 'applyUpdateSuggestions') return await this.applyUpdateSuggestions(input, signal)
       if (action === 'setScanAlias' || action === 'setUpdateAlias')
         return await this.setPreviewAlias(input, signal, action === 'setUpdateAlias')
