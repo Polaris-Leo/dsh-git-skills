@@ -1254,3 +1254,47 @@ test('suggestions avoid the current name, inactive aliases, other candidates and
   assert.equal(reset.items[1].name, 'beta')
   assert.equal(reset.items[1].originalName, undefined)
 })
+
+test('eight controls remain independent across skills, reordered settings and upgrades', async (t) => {
+  const f = fixture(t)
+  const settings = Array.from({ length: 8 }, (_, i) => ({ ...featureSpec.settings[i % 2], key: 'item-' + i }))
+  const spec = () => JSON.stringify({ version: 1, settings })
+  f.write(featureFile, spec())
+  f.write('skills/b/git-skill-settings.json', spec())
+  f.commit()
+  const m = new Manager(f.dir)
+  await installPair(m, f.repo)
+  const { items, revision } = await m.run('list')
+  const { id, name } = items.find((i) => i.name === 'alpha')
+  // Different values within each control type expose accidental positional migration.
+  const values = ['on', 'local', 'off', 'pr', 'on', 'local', 'off', 'pr']
+  const expected = new Map(settings.map((c, i) => [c.key, values[i]]))
+  for (const c of settings) {
+    if (expected.get(c.key) === c.default) continue
+    await m.run('setFeature', {
+      id,
+      name,
+      revision,
+      key: c.key,
+      previous: 'off',
+      value: expected.get(c.key),
+    })
+  }
+  // Swap pairs of toggles and pairs of choices, leaving their types in the same slots.
+  settings.push(...settings.splice(0, 2))
+  f.write(featureFile, spec())
+  f.commit()
+  const { token } = await checkUpdates(m)
+  await m.run('update', { names: [name], token, revision })
+  const next = await new Manager(f.dir).run('list')
+  const alpha = next.items.find((i) => i.name === name)
+  assert.notEqual(alpha.id, id)
+  assert.deepEqual(
+    alpha.features.map((c) => [c.key, c.value]),
+    settings.map((c) => [c.key, expected.get(c.key)]),
+  )
+  assert.deepEqual(
+    next.items.find((i) => i.name === 'beta').features.map((c) => c.value),
+    Array(8).fill('off'),
+  )
+})
