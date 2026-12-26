@@ -20,6 +20,7 @@ export function UpdateReview({
   preview,
   editing,
   renderNames,
+  suggestionBar,
 }) {
   const options = updateNames(scan)
   const enabledChoice = enabledUpdateChoice(scan)
@@ -47,6 +48,7 @@ export function UpdateReview({
             small('重新核对同名项', recheck, editing)}
           {small('返回列表', back)}
         </div>
+        {suggestionBar}
       </div>
       {!scan.catalogReady && (
         <Diagnosis issues={scan.issues} retry={small('重新核对', recheck, false, 'outline')} />

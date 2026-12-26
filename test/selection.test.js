@@ -1,7 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  afterSaveConflict,
   afterUpdateAlias,
+  afterUpdateAliases,
   enabledUpdateChoice,
   enabledUpdateNames,
   filterSkills,
@@ -10,6 +12,7 @@ import {
   replacementPath,
   splitSelection,
   updateNames,
+  updateSuggestions,
   visibleRemoval,
 } from '../src/selection.js'
 
@@ -309,4 +312,151 @@ test('scan updates stay keyed by path and searchable by the installed command af
   assert.deepEqual(afterUpdateAlias(next, ['two'], old), ['one', 'two'])
   assert.deepEqual(afterUpdateAlias(next, ['two'], resolved), ['two'])
   assert.deepEqual(filterSkills(next.items, '/custom'), [resolved])
+})
+
+const blocked = (name, extra = {}) =>
+  item(name, { status: 'conflict', updateFrom: name, suggestion: name + '-2', ...extra })
+
+test('bulk suggestions require multiple upgradable conflicts and a complete catalog', () => {
+  const first = blocked('alpha')
+  const second = blocked('beta', { enabled: false })
+  const scan = {
+    batch: true,
+    catalogReady: true,
+    items: [
+      first,
+      blocked('new', { updateFrom: undefined }),
+      blocked('location', { suggestion: undefined }),
+      blocked('pending', { status: 'pending' }),
+      blocked('failed', { status: 'skipped' }),
+      blocked('ready', { status: 'update' }),
+    ],
+  }
+  assert.equal(updateSuggestions(scan, []), null)
+  scan.items.push(second)
+  assert.equal(updateSuggestions({ ...scan, catalogReady: false }, []), null)
+  assert.deepEqual(updateSuggestions(scan, []), { conflicts: [first, second], hidden: 0 })
+})
+
+test('bulk selection follows installed identifiers across same-path sources and late releases', () => {
+  const conflicts = [
+    blocked('alpha', { path: '.' }),
+    blocked('staged', { path: '.', updateFrom: 'beta' }),
+    blocked('released', { path: '.' }),
+  ]
+  const batch = {
+    batch: true,
+    items: [
+      { ...conflicts[0], name: 'alpha-3', status: 'update' },
+      { ...conflicts[1], name: 'staged-2', status: 'update', enabled: false },
+      { ...conflicts[2], status: 'update' },
+      item('keep', { path: '.', updateFrom: 'old', status: 'update' }),
+      item('unselected', { path: '.', status: 'update' }),
+      blocked('new-conflict', { path: '.' }),
+    ],
+  }
+  const chosen = ['keep', 'new-conflict']
+  assert.deepEqual(afterUpdateAliases(batch, chosen, conflicts), {
+    chosen: ['alpha-3', 'staged-2', 'released', 'keep'],
+    renamed: 2,
+    resolved: 3,
+  })
+  assert.deepEqual(chosen, ['keep', 'new-conflict'])
+})
+
+test('scan bulk suggestions count filtered conflicts and retain existing install choices by path', () => {
+  const scan = {
+    catalogReady: true,
+    items: [
+      blocked('alpha'),
+      blocked('beta'),
+      item('alpha', { path: 'another', status: 'new' }),
+      item('fresh', { status: 'new' }),
+      item('untouched', { status: 'update' }),
+    ],
+  }
+  const { conflicts, hidden } = updateSuggestions(scan, filterSkills(scan.items, 'alpha'))
+  assert.equal(hidden, 1)
+  assert.equal(updateSuggestions(scan, []).hidden, 2)
+  assert.deepEqual(
+    conflicts.map((i) => i.updateFrom),
+    ['alpha', 'beta'],
+  )
+  const next = {
+    items: [
+      { ...conflicts[0], name: 'alpha-2', status: 'update' },
+      { ...conflicts[1], name: 'beta-2', status: 'update' },
+      ...scan.items.slice(2),
+    ],
+  }
+  assert.deepEqual(afterUpdateAliases(next, ['another'], conflicts), {
+    chosen: [...paths('alpha', 'beta'), 'another'],
+    renamed: 2,
+    resolved: 2,
+  })
+})
+
+const late = (conflict) => ({
+  conflict,
+  occupants: [{ kind: 'project', label: 'workspace-' + conflict }],
+  suggestion: conflict + '-3',
+})
+
+test('simultaneous save conflicts mark every affected alias and expose bulk retry without a recheck', () => {
+  const scan = {
+    token: 'pinned',
+    batch: true,
+    catalogReady: true,
+    items: [
+      item('alpha-2', { path: '.', updateFrom: 'alpha', status: 'update' }),
+      item('beta', { path: '.', updateFrom: 'beta', status: 'update', projectLink: true }),
+      item('keep', { path: '.', status: 'update' }),
+      item('unchecked', { path: '.', status: 'update' }),
+    ],
+  }
+  const conflicts = [late('beta'), late('alpha-2')]
+  const chosen = ['alpha-2', 'beta', 'keep']
+  const result = afterSaveConflict(scan, chosen, { ...conflicts[0], conflicts }, '')
+  assert.deepEqual(result.chosen, ['keep'])
+  assert.equal(result.scan.token, 'pinned')
+  const retry = updateSuggestions(result.scan, [])
+  assert.deepEqual(
+    retry.conflicts.map((i) => i.updateFrom),
+    ['alpha', 'beta'],
+  )
+  for (const i of retry.conflicts) {
+    const error = late(i.name)
+    assert.deepEqual(i.occupants, error.occupants)
+    assert.equal(i.suggestion, error.suggestion)
+    assert.equal(i.projectLink, false)
+  }
+  assert.equal(scan.items[1].projectLink, true)
+  assert.deepEqual(chosen, ['alpha-2', 'beta', 'keep'])
+})
+
+test('a scan reveals all hidden save conflicts but reserves bulk rename for upgrades only', () => {
+  const scan = {
+    catalogReady: true,
+    items: [
+      item('alpha', { status: 'update', updateFrom: 'alpha' }),
+      item('beta', { status: 'new', canRename: true }),
+      item('keep', { status: 'new' }),
+      item('alpha', { path: 'other', status: 'same' }),
+    ],
+  }
+  const chosen = paths('alpha', 'beta', 'keep')
+  const conflicts = [late('alpha'), late('beta')]
+  const result = afterSaveConflict(scan, chosen, { ...conflicts[0], conflicts }, '/alpha')
+  assert.equal(result.query, '')
+  assert.deepEqual(result.chosen, paths('keep'))
+  assert.deepEqual(
+    result.scan.items.map((i) => i.status),
+    ['conflict', 'conflict', 'new', 'same'],
+  )
+  assert.equal(result.scan.items[1].canRename, true)
+  assert.equal(updateSuggestions(result.scan, result.scan.items), null)
+  const single = afterSaveConflict(scan, chosen, late('alpha'), 'other')
+  assert.equal(single.query, '/alpha')
+  assert.deepEqual(single.chosen, paths('beta', 'keep'))
+  assert.equal(afterSaveConflict(scan, chosen, late('alpha'), 'ALPHA').query, 'ALPHA')
 })

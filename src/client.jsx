@@ -6,11 +6,14 @@ import { ProjectLinkNotice, UpdateReview } from './update-review.jsx'
 import { Diagnosis } from './diagnosis.jsx'
 import { ConflictInfo } from './conflict-info.jsx'
 import {
+  afterSaveConflict,
   afterUpdateAlias,
+  afterUpdateAliases,
   filterSkills,
   replacementNotice,
   splitSelection,
   updateNames,
+  updateSuggestions,
   visibleRemoval,
 } from './selection.js'
 import { useState, useEffect } from 'react'
@@ -169,20 +172,13 @@ function Panel({ connection }) {
       if (!response) return
       if (response.ok) await done(response.value)
       else if (['update', 'install'].includes(action) && response.error?.details?.conflict) {
-        const { conflict: name, occupants, suggestion } = response.error.details
-        const blocked = (item) => item.name === name && available(item)
-        const keys = new Set(scan.items.filter(blocked).map((i) => (scan.batch ? i.name : i.path)))
-        if (!scan.batch && !rows.some(blocked)) filter('/' + name)
-        choose((selected) => selected.filter((key) => !keys.has(key)))
-        setScan({
-          ...scan,
-          items: scan.items.map((i) =>
-            blocked(i) ? { ...i, status: 'conflict', projectLink: false, occupants, suggestion } : i,
-          ),
-        })
+        const result = afterSaveConflict(scan, chosen, response.error.details, query)
+        choose(result.chosen)
+        filter(result.query)
+        setScan(result.scan)
         notify(response.error.message)
       } else if (
-        ['update', 'install', 'setUpdateAlias'].includes(action) &&
+        ['update', 'install', 'setUpdateAlias', 'applyUpdateSuggestions'].includes(action) &&
         Array.isArray(response.error?.details?.issues)
       ) {
         edit(null)
@@ -301,6 +297,37 @@ function Panel({ connection }) {
   const selected = pickable.filter((p) => chosen.includes(p))
   const hidden = scan && !scan.batch ? splitSelection(chosen, rows).hidden : []
   const updates = scan?.items.filter((i) => i.status === 'update').length
+  const suggestions = updateSuggestions(scan, rows)
+  const applySuggestions = () => {
+    const { conflicts } = suggestions
+    const targets = conflicts.map((i) => i.updateFrom)
+    run('applyUpdateSuggestions', { token: scanToken, targets }, (next) => {
+      const result = afterUpdateAliases(next, chosen, conflicts)
+      setScan(next)
+      choose(result.chosen)
+      filter('')
+      show(null)
+      const kept = result.resolved - result.renamed
+      notify(
+        `已解决 ${result.resolved} 项升级冲突。` +
+          (kept ? `${kept} 项占用已解除，保留当前标识。` : '') +
+          '请核对勾选项，成功更新后生效。',
+      )
+    })
+  }
+  const suggestionBar = suggestions && (
+    <div className="gs-line gs-suggestions">
+      <div className="gs-fill">
+        <span className="gs-conflict">
+          可解决 {suggestions.conflicts.length} 项升级冲突
+          {!!suggestions.hidden && `（其中 ${suggestions.hidden} 项被筛选隐藏）`}
+        </span>
+        {' · '}
+        {draft ? '请先应用或取消标识修改' : '解决后自动勾选，成功更新后才会改名'}
+      </div>
+      {small('一键使用推荐标识', applySuggestions, !!draft, 'outline')}
+    </div>
+  )
   const submit = () => {
     const n = scan.items.filter((i) => chosen.includes(i.path) && i.status === 'update').length
     const title = [
@@ -554,7 +581,14 @@ function Panel({ connection }) {
           {scan?.batch
             ? small('刷新列表', refresh)
             : scan &&
-                ['install', 'preview', 'recheck', 'setScanAlias', 'setUpdateAlias'].includes(failedAction)
+                [
+                  'install',
+                  'preview',
+                  'recheck',
+                  'setScanAlias',
+                  'setUpdateAlias',
+                  'applyUpdateSuggestions',
+                ].includes(failedAction)
               ? small('重新扫描', () =>
                   run('list', {}, (next) => {
                     setState(next)
@@ -572,7 +606,7 @@ function Panel({ connection }) {
               ? '正在更新 ' + chosen.length + ' 个技能…'
               : busy === 'scan'
                 ? '正在读取 Git 仓库…'
-                : busy === 'recheck'
+                : busy === 'recheck' || busy === 'applyUpdateSuggestions'
                   ? '正在核对技能目录…'
                   : '正在处理…'
           : note}
@@ -628,6 +662,7 @@ function Panel({ connection }) {
           locked={locked}
           editing={!!draft}
           renderNames={renderNames}
+          suggestionBar={suggestionBar}
           back={() => reset(null)}
           recheck={recheck}
           detail={detail}
@@ -677,6 +712,7 @@ function Panel({ connection }) {
           {scan.catalogReady === false && (
             <Diagnosis issues={scan.issues} retry={small('重新核对', recheck, false, 'outline')} />
           )}
+          {suggestionBar}
           {new Set(scan.items.map((i) => i.name)).size < scan.items.length && (
             <div className="gs-meta">同名技能默认只选一个。可修改标识后同时安装。</div>
           )}

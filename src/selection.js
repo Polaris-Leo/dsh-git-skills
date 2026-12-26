@@ -52,18 +52,60 @@ export function updateNames(result) {
   return result.items.filter((i) => i.status === 'update').map((i) => i.name)
 }
 
+export function afterSaveConflict(scan, chosen, details, query) {
+  const errors = new Map((details.conflicts ?? [details]).map((error) => [error.conflict, error]))
+  const blocked = []
+  const items = scan.items.map((item) => {
+    const error = errors.get(item.name)
+    if (!error || (item.status !== 'update' && item.status !== 'new')) return item
+    const { occupants, suggestion } = error
+    blocked.push(item)
+    return { ...item, status: 'conflict', projectLink: false, occupants, suggestion }
+  })
+  const keys = new Set(blocked.map((i) => (scan.batch ? i.name : i.path)))
+  if (!scan.batch && query && filterSkills(blocked, query).length < blocked.length) {
+    query = errors.size === 1 ? '/' + details.conflict : ''
+  }
+  return { scan: { ...scan, items }, chosen: chosen.filter((key) => !keys.has(key)), query }
+}
+
+export function updateSuggestions(scan, visible) {
+  if (!scan?.catalogReady) return null
+  const conflicts = scan.items.filter((i) => i.status === 'conflict' && i.updateFrom && i.suggestion)
+  if (conflicts.length < 2) return null
+  const hidden = scan.batch
+    ? 0
+    : splitSelection(
+        conflicts.map((i) => i.path),
+        visible,
+      ).hidden.length
+  return { conflicts, hidden }
+}
+
 // A batch can include several repositories with the same path. The installed
 // name stays stable across edits, but only the new command can be submitted.
-export function afterUpdateAlias(result, chosen, previous) {
+export function afterUpdateAliases(result, chosen, edits) {
   const key = (i) => (result.batch ? i.name : i.path)
+  const identity = (i) => (result.batch ? i.updateFrom : i.path)
+  const before = new Map(edits.map((i) => [identity(i), i]))
   const selected = new Set(chosen)
-  return result.items
-    .filter((item) => {
-      if (item.status !== 'update' && item.status !== 'new') return false
-      const edited = result.batch ? item.updateFrom === previous.updateFrom : item.path === previous.path
-      return edited ? previous.status === 'conflict' || selected.has(key(previous)) : selected.has(key(item))
-    })
-    .map(key)
+  const next = []
+  let resolved = 0
+  let renamed = 0
+  for (const item of result.items) {
+    if (item.status !== 'update' && item.status !== 'new') continue
+    const previous = before.get(identity(item))
+    if (previous?.status === 'conflict' && item.status === 'update') {
+      resolved++
+      if (item.name !== previous.name) renamed++
+    } else if (!selected.has(key(previous ?? item))) continue
+    next.push(key(item))
+  }
+  return { chosen: next, resolved, renamed }
+}
+
+export function afterUpdateAlias(result, chosen, previous) {
+  return afterUpdateAliases(result, chosen, [previous]).chosen
 }
 
 export function enabledUpdateNames(result) {
