@@ -9,9 +9,11 @@ import {
   enabledUpdateNames,
   filterSkills,
   installSuggestions,
+  keepRetryScope,
   noEnabledUpdates,
   replacementNotice,
   replacementPath,
+  restoreSelection,
   splitSelection,
   updateNames,
   updateSuggestions,
@@ -316,6 +318,35 @@ test('scan updates stay keyed by path and searchable by the installed command af
   assert.deepEqual(filterSkills(next.items, '/custom'), [resolved])
 })
 
+test('undo restores the selected duplicate and hidden manual choices, excluding new conflicts', () => {
+  const restored = {
+    items: [
+      item('duo', { path: 'first', status: 'new' }),
+      item('duo', { path: 'second', status: 'new' }),
+      item('manual', { path: 'custom', status: 'new' }),
+      item('blocked', { path: 'occupied', status: 'conflict' }),
+      item('old', { path: 'upgrade', status: 'update' }),
+      item('released', { path: 'free', status: 'new' }),
+    ],
+  }
+  const before = ['second', 'custom', 'upgrade', 'occupied']
+  assert.deepEqual(restoreSelection(restored, before), ['second', 'custom', 'upgrade'])
+  assert.deepEqual(restoreSelection(restored, []), [])
+})
+
+test('undo distinguishes same-path updates by their command before the bulk edit', () => {
+  const restored = {
+    batch: true,
+    items: [
+      item('alpha', { path: '.', status: 'update' }),
+      item('manual', { path: '.', status: 'update', updateFrom: 'beta' }),
+      item('gamma', { path: '.', status: 'conflict' }),
+    ],
+  }
+  assert.deepEqual(restoreSelection(restored, ['manual', 'gamma']), ['manual'])
+  assert.deepEqual(restoreSelection(restored, []), [])
+})
+
 const blocked = (name, extra = {}) =>
   item(name, { status: 'conflict', updateFrom: name, suggestion: name + '-2', ...extra })
 
@@ -519,4 +550,25 @@ test('late install conflict only targets the submitted duplicate, leaving its un
   )
   assert.equal(failed.items[0].suggestion, undefined)
   assert.equal(failed.items[0].status, 'conflict')
+  // The server reserves a recommendation for every path on each refresh.
+  // Applying, undoing, then applying again must not expand the retry.
+  const fresh = {
+    catalogReady: true,
+    items: failed.items.map((i, n) => ({ ...i, suggestion: 'tool-' + (n + 2) })),
+  }
+  const applied = keepRetryScope(failed, {
+    ...fresh,
+    items: [...fresh.items.slice(0, 2), { ...row, path: 'second', name: 'tool-4' }],
+  })
+  assert.equal(installSuggestions(applied, []), null)
+  const undone = keepRetryScope(applied, fresh)
+  const retry = installSuggestions(undone, []).conflicts
+  assert.deepEqual(
+    retry.map((i) => i.path),
+    ['second'],
+  )
+  assert.deepEqual(afterScanSuggestions(applied, [], retry).chosen, ['second'])
+  assert.equal(undone.items[2].suggestion, 'tool-4')
+  assert.equal(fresh.items[0].suggestion, 'tool-2')
+  assert.deepEqual(keepRetryScope(undone, scan).items, scan.items)
 })

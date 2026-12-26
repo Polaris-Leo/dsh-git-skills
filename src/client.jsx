@@ -12,7 +12,9 @@ import {
   afterUpdateAliases,
   filterSkills,
   installSuggestions,
+  keepRetryScope,
   replacementNotice,
+  restoreSelection,
   splitSelection,
   updateNames,
   updateSuggestions,
@@ -187,6 +189,7 @@ function Panel({ connection }) {
           'setUpdateAlias',
           'applyScanSuggestions',
           'applyUpdateSuggestions',
+          'undoSuggestions',
         ].includes(action) &&
         Array.isArray(response.error?.details?.issues)
       ) {
@@ -244,19 +247,18 @@ function Panel({ connection }) {
       choose(updateNames(result))
     })
   }
+  const updatePreview = (next) => setScan(keepRetryScope(scan, next))
   const recheck = () =>
     run('recheck', { token: scanToken }, (result) => {
-      if (result.batch) {
-        const availableNames = updateNames(result)
-        const retrySelection =
-          scan.retrySelection ?? (scan.catalogReady && updateNames(scan).length ? chosen : undefined)
-        setScan(result.catalogReady ? result : { ...result, retrySelection })
-        choose(retrySelection?.filter((name) => availableNames.includes(name)) ?? availableNames)
-      } else {
-        const retrySelection = scan.retrySelection ?? chosen
-        setScan(result.catalogReady ? result : { ...result, retrySelection })
-        choose(retrySelection.filter((path) => result.items.some((i) => i.path === path && available(i))))
-      }
+      const retrySelection =
+        scan.retrySelection ??
+        (!result.batch || (scan.catalogReady && updateNames(scan).length) ? chosen : undefined)
+      updatePreview({
+        ...result,
+        undo: result.canUndo ? scan.undo : undefined,
+        retrySelection: result.catalogReady ? undefined : retrySelection,
+      })
+      choose(retrySelection ? restoreSelection(result, retrySelection) : updateNames(result))
       notify(result.catalogReady ? '已完成同名检查。' : '目录仍未就绪，请稍后重试。')
     })
   function save(action, payload, message) {
@@ -308,15 +310,42 @@ function Panel({ connection }) {
   const updates = scan?.items.filter((i) => i.status === 'update').length
   const installs = installSuggestions(scan, rows)
   const suggestions = updateSuggestions(scan, rows)
-  const applyInstallSuggestions = (conflicts) => {
+  function showSuggestions(next, selection, kind) {
+    updatePreview(next.canUndo ? { ...next, undo: { chosen, query, kind } } : next)
+    choose(selection)
+    filter('')
+    show(null)
+  }
+  const undoSuggestions = () =>
+    run('undoSuggestions', { token: scanToken }, (next) => {
+      const restored = restoreSelection(next, scan.undo.chosen)
+      const skipped = scan.undo.chosen.length - restored.length
+      updatePreview(next)
+      choose(restored)
+      filter(scan.undo.query)
+      show(null)
+      notify(
+        skipped
+          ? `已撤销批量推荐。${skipped} 项已不可用，未恢复勾选，请核对冲突提示。`
+          : '已撤销批量推荐，恢复了原来的调用标识和勾选状态。',
+      )
+    })
+  const undoBar = scan?.undo && scan.catalogReady && (
+    <div className="gs-line gs-suggestions">
+      <div className="gs-fill">
+        {draft
+          ? '请先取消编辑。应用单项修改后将无法撤销批量推荐。'
+          : `已应用${scan.undo.kind}推荐标识。撤销将恢复之前的标识和勾选${scan.batch ? '。' : '，并还原筛选条件。'}`}
+      </div>
+      {small('一键撤销', undoSuggestions, !!draft, 'outline')}
+    </div>
+  )
+  const applyInstallSuggestions = (conflicts, rememberUndo = false) => {
     const paths = conflicts.map((i) => i.path)
     const selected = paths.filter((path) => chosen.includes(path))
-    run('applyScanSuggestions', { token: scanToken, paths, chosen: selected }, (next) => {
+    run('applyScanSuggestions', { token: scanToken, paths, chosen: selected, rememberUndo }, (next) => {
       const result = afterScanSuggestions(next, chosen, conflicts)
-      setScan(next)
-      choose(result.chosen)
-      filter('')
-      show(null)
+      showSuggestions(next, result.chosen, '安装')
       const kept = conflicts.length - result.renamed
       notify(
         `已处理 ${conflicts.length} 个重名技能。` +
@@ -336,18 +365,15 @@ function Panel({ connection }) {
         {' · '}
         {draft ? '请先应用或取消标识修改' : '处理后自动勾选，保留已有技能'}
       </div>
-      {small('一键使用推荐标识', () => applyInstallSuggestions(installs.conflicts), !!draft, 'outline')}
+      {small('一键使用推荐标识', () => applyInstallSuggestions(installs.conflicts, true), !!draft, 'outline')}
     </div>
   )
   const applySuggestions = () => {
     const { conflicts } = suggestions
     const targets = conflicts.map((i) => i.updateFrom)
-    run('applyUpdateSuggestions', { token: scanToken, targets }, (next) => {
+    run('applyUpdateSuggestions', { token: scanToken, targets, rememberUndo: true }, (next) => {
       const result = afterUpdateAliases(next, chosen, conflicts)
-      setScan(next)
-      choose(result.chosen)
-      filter('')
-      show(null)
+      showSuggestions(next, result.chosen, '升级')
       const kept = result.resolved - result.renamed
       notify(
         `已解决 ${result.resolved} 项升级冲突。` +
@@ -356,7 +382,7 @@ function Panel({ connection }) {
       )
     })
   }
-  const suggestionBar = suggestions && (
+  const updateBar = suggestions && (
     <div className="gs-line gs-suggestions">
       <div className="gs-fill">
         <span className="gs-conflict">
@@ -373,6 +399,13 @@ function Panel({ connection }) {
         'outline',
       )}
     </div>
+  )
+  const suggestionBar = (
+    <>
+      {installBar}
+      {updateBar}
+      {undoBar}
+    </>
   )
   const submit = () => {
     const n = scan.items.filter((i) => chosen.includes(i.path) && i.status === 'update').length
@@ -396,7 +429,7 @@ function Panel({ connection }) {
       { ...target, name: item.name, alias },
       (next) => {
         if (item.updateFrom) {
-          setScan(next)
+          updatePreview(next)
           choose((selected) => afterUpdateAlias(next, selected, item))
           if (!next.batch) {
             const updated = next.items.find((row) => row.path === item.path)
@@ -409,10 +442,8 @@ function Panel({ connection }) {
         }
         const updated = next.items.find((row) => (scan ? row.path === item.path : row.id === item.id))
         if (scan) {
-          setScan(next)
-          choose((paths) =>
-            paths.filter((path) => next.items.some((row) => row.path === path && available(row))),
-          )
+          updatePreview(next)
+          choose((paths) => restoreSelection(next, paths))
         } else setState(next)
         if (!filterSkills([updated], query).length) filter('/' + updated.name)
         edit(null)
@@ -642,6 +673,7 @@ function Panel({ connection }) {
                   'setUpdateAlias',
                   'applyScanSuggestions',
                   'applyUpdateSuggestions',
+                  'undoSuggestions',
                 ].includes(failedAction)
               ? small('重新扫描', () =>
                   run('list', {}, (next) => {
@@ -660,7 +692,9 @@ function Panel({ connection }) {
               ? '正在更新 ' + chosen.length + ' 个技能…'
               : busy === 'scan'
                 ? '正在读取 Git 仓库…'
-                : busy === 'recheck' || busy === 'applyUpdateSuggestions' || busy === 'applyScanSuggestions'
+                : ['recheck', 'applyUpdateSuggestions', 'applyScanSuggestions', 'undoSuggestions'].includes(
+                      busy,
+                    )
                   ? '正在核对技能目录…'
                   : '正在处理…'
           : note}
@@ -766,7 +800,6 @@ function Panel({ connection }) {
           {scan.catalogReady === false && (
             <Diagnosis issues={scan.issues} retry={small('重新核对', recheck, false, 'outline')} />
           )}
-          {installBar}
           {suggestionBar}
           {installs?.conflicts.some((i) => i.status === 'new') && (
             <div className="gs-meta">同批同名时，优先让已选项保留可用的原标识。未选择时由第一项保留。</div>
