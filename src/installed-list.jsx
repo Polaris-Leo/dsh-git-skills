@@ -28,6 +28,25 @@ export function Branch() {
   )
 }
 
+export function Chevron() {
+  return (
+    <svg
+      className="gs-chevron"
+      aria-hidden="true"
+      width="14"
+      height="14"
+      viewBox="0 0 16 16"
+      stroke="currentColor"
+      strokeWidth="1.65"
+      fill="none"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="m6 3.5 4.5 4.5L6 12.5" />
+    </svg>
+  )
+}
+
 function Disclosure({ node, open, locked, toggle, filtering }) {
   const repo = !!node.source
   const label = repo ? repoName(node.source.url) : node.label
@@ -44,20 +63,7 @@ function Disclosure({ node, open, locked, toggle, filtering }) {
       title={title}
       aria-label={(open ? '收起' : '展开') + (repo ? '仓库 ' : '目录 ') + title}
     >
-      <svg
-        className="gs-chevron"
-        aria-hidden="true"
-        width="14"
-        height="14"
-        viewBox="0 0 16 16"
-        stroke="currentColor"
-        strokeWidth="1.65"
-        fill="none"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path d="m6 3.5 4.5 4.5L6 12.5" />
-      </svg>
+      <Chevron />
       {repo ? (
         <Branch />
       ) : (

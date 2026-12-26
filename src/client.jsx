@@ -403,7 +403,7 @@ function Panel({ connection }) {
           {!i.invocation.modelInvocable && ' · 禁止模型调用'}
           {!i.invocation.userInvocable && ' · 禁止用户调用'}
         </div>
-        {!scan && <FeatureControls item={i} locked={locked} save={save} />}
+        {!scan && <FeatureControls item={i} repoId={state.repoIds?.[i.name]} locked={locked} save={save} />}
         {opened && (
           <>
             <pre tabIndex="0">{detail.text}</pre>
