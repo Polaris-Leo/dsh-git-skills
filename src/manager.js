@@ -25,6 +25,7 @@ import { detectProxy } from './proxy.js'
 const stale = '列表已改变，请刷新后重试。'
 const expired = '扫描已过期，请重新扫描。'
 const provider = 'git-skills'
+const historyLimit = 20
 class CatalogUnavailable extends Notice {}
 class NameConflict extends Notice {
   constructor(conflicts) {
@@ -308,16 +309,24 @@ export class Manager {
 
   describe(token, { external, issues }) {
     const scan = this.lookup(token)
-    const { batch, source, commit, warnings } = scan
+    const { batch, source, commit, warnings, history } = scan
+    const undoCount = history?.position ?? 0
+    const redoCount = (history?.steps.length ?? 0) - undoCount
+    const preview = {
+      token,
+      issues,
+      catalogReady: external !== null,
+      undoCount,
+      redoCount,
+      canUndo: undoCount > 0,
+      canRedo: redoCount > 0,
+    }
     if (batch) {
       check(batch.complete, expired)
       return {
-        token,
+        ...preview,
         batch: true,
-        canUndo: !!scan.undoChanges,
         total: batch.groups.length,
-        issues,
-        catalogReady: external !== null,
         items: batch.describe(external, reservedNames(external, this.state.items, scan)),
       }
     }
@@ -328,13 +337,10 @@ export class Manager {
       scan.namesReady = !!external
     }
     return {
-      token,
+      ...preview,
       source,
       commit,
       warnings,
-      issues,
-      canUndo: !!scan.undoChanges,
-      catalogReady: external !== null,
       items: describeScanItems(scan, this.state.items, external),
     }
   }
@@ -407,7 +413,7 @@ export class Manager {
       used.add(name)
       changes.set(item, bindName(item, name))
     }
-    return this.replacePreviewItems(token, changes, external, rememberUndo)
+    return this.applySuggestions(token, changes, external, rememberUndo)
   }
 
   async applyUpdateSuggestions(input, signal) {
@@ -434,25 +440,42 @@ export class Manager {
       changes.set(item, bindName(item, row.suggestion))
     }
     check(!pending.size, invalid)
-    return this.replacePreviewItems(token, changes, external, input.rememberUndo)
+    return this.applySuggestions(token, changes, external, input.rememberUndo)
   }
 
-  async undoSuggestions({ token, revision }, signal) {
+  applySuggestions(token, changes, external, rememberUndo) {
+    if (rememberUndo !== true) return this.replacePreviewItems(token, changes, external)
+    // Each map shares the pinned files with the preview. An empty map still
+    // represents a selection change when an occupied command was released.
+    const { history } = this.lookup(token)
+    const steps = history ? history.steps.slice(0, history.position) : []
+    steps.push(changes)
+    if (steps.length > historyLimit) steps.shift()
+    return this.replacePreviewItems(token, changes, external, { steps, position: steps.length })
+  }
+
+  async moveSuggestions({ token, revision }, signal, redo) {
     const scan = this.lookup(token)
-    check(scan.revision === revision && scan.undoChanges, expired)
+    const { history } = scan
+    check(scan.revision === revision && history, expired)
+    const step = history.steps[redo ? history.position : history.position - 1]
+    check(step, expired)
     const external = await this.requireCatalog(signal, this.updateTargets(scan))
     signal?.throwIfAborted()
     this.refresh()
-    return this.replacePreviewItems(token, scan.undoChanges, external)
+    // Replay exact bindings, never reallocate a different suffix on redo.
+    // describe() will flag any new conflicts against the fresh catalog.
+    const changes = redo ? step : new Map(Array.from(step, ([before, after]) => [after, before]))
+    return this.replacePreviewItems(token, changes, external, {
+      steps: history.steps,
+      position: history.position + (redo ? 1 : -1),
+    })
   }
 
   // Rotate the token once, only after every edit has been validated.
-  replacePreviewItems(token, changes, external, rememberUndo = false) {
+  replacePreviewItems(token, changes, external, history) {
     const scan = this.lookup(token)
-    // Only the last bulk edit is reversible. Keep the original objects, not
-    // client-provided names. Even an empty edit may have changed selection.
-    scan.undoChanges =
-      rememberUndo === true ? new Map(Array.from(changes, ([before, after]) => [after, before])) : undefined
+    scan.history = history
     if (scan.batch) scan.batch.replaceItems(changes)
     else scan.items = scan.items.map((row) => changes.get(row) ?? row)
     this.expire(token)
@@ -559,7 +582,8 @@ export class Manager {
       check(input.revision === this.state.revision, stale)
       if (action === 'applyScanSuggestions') return await this.applyScanSuggestions(input, signal)
       if (action === 'applyUpdateSuggestions') return await this.applyUpdateSuggestions(input, signal)
-      if (action === 'undoSuggestions') return await this.undoSuggestions(input, signal)
+      if (action === 'undoSuggestions' || action === 'redoSuggestions')
+        return await this.moveSuggestions(input, signal, action === 'redoSuggestions')
       if (action === 'setScanAlias' || action === 'setUpdateAlias')
         return await this.setPreviewAlias(input, signal, action === 'setUpdateAlias')
       if (action === 'setFeature') {

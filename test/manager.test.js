@@ -1888,7 +1888,7 @@ test('bulk suggestions share one fresh catalog and reserve truncated names acros
     assert.equal(items.find((i) => i.name === old.name).id, old.id)
 })
 
-test('bulk undo restores the preview alias for each repository even at identical paths', async (t) => {
+test('bulk history restores each repository at identical paths and rechecks occupied aliases on redo', async (t) => {
   const a = fixture(t),
     b = fixture(t)
   b.write('skills/a/SKILL.md', b.skill('gamma'))
@@ -1920,15 +1920,23 @@ test('bulk undo restores the preview alias for each repository even at identical
   )
   const restored = await m.run('undoSuggestions', { token: edited.token, revision })
   assert.equal(restored.canUndo, false)
+  assert.equal(restored.canRedo, true)
   assert.deepEqual(restored.items, scan.items)
+  taken.add('custom-2')
+  const replay = await m.run('redoSuggestions', { token: restored.token, revision })
+  assert.equal(replay.items[0].name, 'custom-2')
+  assert.equal(replay.items[0].status, 'conflict')
+  assert.deepEqual(replay.items[1], edited.items[1])
+  await assert.rejects(m.run('update', { token: replay.token, revision, names: ['custom-2'] }), /冲突/)
   assert.deepEqual(m.load(), before)
   taken.clear()
-  const saved = await m.run('update', { token: restored.token, revision, names: ['custom'] })
+  const reverted = await m.run('undoSuggestions', { token: replay.token, revision })
+  const saved = await m.run('update', { token: reverted.token, revision, names: ['custom'] })
   assert.equal(saved.items.find((i) => i.name === 'custom').source.url, a.repo)
   assert.equal(saved.items.find((i) => i.name === 'gamma').id, before.items[1].id)
 })
 
-test('bulk undo in a mixed scan rolls back only the last group of recommendations', async (t) => {
+test('a mixed scan can undo both groups, redo each in order and commit the pinned results', async (t) => {
   const f = fixture(t)
   const m = new Manager(f.dir)
   const { revision } = await installPair(m, f.repo)
@@ -1939,6 +1947,8 @@ test('bulk undo in a mixed scan rolls back only the last group of recommendation
   const targets = ['alpha', 'beta']
   m.external = async () => new Set(targets)
   const scan = await m.run('scan', { url: f.repo })
+  const before = m.load()
+  m.fetchSource = async () => assert.fail('history must not rescan')
   const bulk = { revision, rememberUndo: true }
   const paths = ['skills/c', 'skills/d']
   const installs = await m.run('applyScanSuggestions', { ...bulk, token: scan.token, paths })
@@ -1946,15 +1956,35 @@ test('bulk undo in a mixed scan rolls back only the last group of recommendation
   assert.equal(installs.canUndo, true)
   assert.equal(updates.canUndo, true)
   assert.ok(updates.items.every((i) => i.status === 'new' || i.status === 'update'))
-  const restored = await m.run('undoSuggestions', { token: updates.token, revision })
-  assert.deepEqual(restored.items, installs.items)
-  assert.equal(restored.canUndo, false)
-  await assert.rejects(m.run('undoSuggestions', { token: restored.token, revision }))
-  const saved = await m.run('install', { token: restored.token, revision, paths })
+  let current = await m.run('recheck', { token: updates.token })
+  assert.deepEqual([current.undoCount, current.redoCount], [2, 0])
+  for (const [action, expected, undoCount, redoCount] of [
+    ['undoSuggestions', installs, 1, 1],
+    ['undoSuggestions', scan, 0, 2],
+    ['redoSuggestions', installs, 1, 1],
+    ['redoSuggestions', updates, 2, 0],
+  ]) {
+    const { token } = current
+    current = await m.run(action, { token, revision })
+    await assert.rejects(m.run('recheck', { token }), /过期/)
+    assert.deepEqual(current.items, expected.items)
+    assert.deepEqual([current.undoCount, current.redoCount], [undoCount, redoCount])
+    assert.equal(current.canUndo, undoCount > 0)
+    assert.equal(current.canRedo, redoCount > 0)
+    assert.deepEqual(m.load(), before)
+  }
+  await assert.rejects(m.run('redoSuggestions', { token: current.token, revision }))
+  const saved = await m.run('install', {
+    token: current.token,
+    revision,
+    paths: current.items.map((i) => i.path),
+  })
   assert.deepEqual(
     saved.items.map((i) => i.name),
-    ['alpha', 'beta', 'gamma', 'gamma-2'],
+    ['alpha-2', 'beta-2', 'gamma', 'gamma-2'],
   )
+  assert.ok(saved.items.every((i) => i.commit === scan.commit))
+  await assert.rejects(m.run('undoSuggestions', { token: current.token, revision: saved.revision }), /过期/)
 })
 
 test('bulk suggestions in a scan reject invalid targets atomically and skip unrelated rows', async (t) => {
@@ -2155,7 +2185,7 @@ test('install suggestions reserve a duplicate group for its selected path or the
   }
 })
 
-test('bulk undo restores duplicates once, rechecks occupancy and keeps the original deadline', async (t) => {
+test('bulk history handles unavailable catalogs, stale tokens and the original deadline', async (t) => {
   const f = fixture(t)
   f.write('skills/c/SKILL.md', f.skill('alpha'))
   f.commit()
@@ -2189,9 +2219,18 @@ test('bulk undo restores duplicates once, rechecks occupancy and keeps the origi
   assert.deepEqual(m.load().items, [])
   await assert.rejects(undo(token), /过期/)
   assert.equal(restored.canUndo, false)
+  const redo = () => m.run('redoSuggestions', { token: restored.token, revision })
+  m.external = async () => null
+  await assert.rejects(redo(), /目录/)
+  m.external = async () => new Set()
+  assert.equal((await m.run('recheck', { token: restored.token })).canRedo, true)
+  const replay = await redo()
+  assert.equal(m.lookup(replay.token).until, until)
+  assert.deepEqual(replay.items, items)
+  await assert.rejects(redo(), /过期/)
 })
 
-test('bulk undo allows a selection-only change but never undoes a subsequent row edit', async (t) => {
+test('selection-only changes can be replayed, new recommendations branch and single edits clear both directions', async (t) => {
   const f = fixture(t)
   const taken = new Set(['alpha', 'beta'])
   const m = new Manager(f.dir, async () => taken)
@@ -2205,17 +2244,65 @@ test('bulk undo allows a selection-only change but never undoes a subsequent row
   const restored = await m.run('undoSuggestions', { token: released.token, revision })
   assert.deepEqual(restored.items, released.items)
   assert.equal(restored.canUndo, false)
+  const replay = await m.run('redoSuggestions', { token: restored.token, revision })
+  assert.deepEqual(replay.items, released.items)
   taken.add('alpha')
-  const edited = await apply(restored.token)
-  const manual = await m.run('setScanAlias', {
-    token: edited.token,
-    revision,
-    path: 'skills/b',
-    name: 'beta',
-    alias: 'custom',
-  })
+  const edited = await apply(replay.token)
+  const previous = await m.run('undoSuggestions', { token: edited.token, revision })
+  taken.add('alpha-2')
+  const branch = await apply(previous.token)
+  assert.equal(branch.items[0].name, 'alpha-3')
+  assert.equal(branch.canRedo, false)
+  await assert.rejects(m.run('redoSuggestions', { token: branch.token, revision }))
+  const middle = await m.run('undoSuggestions', { token: branch.token, revision })
+  const edit = (alias) =>
+    m.run('setScanAlias', {
+      token: middle.token,
+      revision,
+      path: 'skills/b',
+      name: 'beta',
+      alias,
+    })
+  await assert.rejects(edit('alpha'))
+  const unchanged = await m.run('recheck', { token: middle.token })
+  assert.deepEqual([unchanged.undoCount, unchanged.redoCount], [1, 1])
+  const manual = await edit('custom')
   assert.equal(manual.canUndo, false)
+  assert.equal(manual.canRedo, false)
   await assert.rejects(m.run('undoSuggestions', { token: manual.token, revision }))
+  await assert.rejects(m.run('redoSuggestions', { token: manual.token, revision }))
+})
+
+test('bulk history retains the latest 20 steps, even for repeated edits to one path', async (t) => {
+  const f = fixture(t)
+  const taken = new Set()
+  const m = new Manager(f.dir, async () => taken)
+  const { revision } = m.state
+  let current = await m.run('scan', { url: f.repo })
+  const names = [current.items[0].name]
+  for (let i = 0; i < 21; i++) {
+    taken.add(current.items[0].name)
+    current = await m.run('applyScanSuggestions', {
+      token: current.token,
+      revision,
+      paths: ['skills/a'],
+      rememberUndo: true,
+    })
+    names.push(current.items[0].name)
+  }
+  taken.clear()
+  for (let i = 20; i > 0; i--) {
+    current = await m.run('undoSuggestions', { token: current.token, revision })
+    assert.equal(current.items[0].name, names[i])
+  }
+  assert.equal(current.canUndo, false)
+  await assert.rejects(m.run('undoSuggestions', { token: current.token, revision }))
+  for (const name of names.slice(2)) {
+    current = await m.run('redoSuggestions', { token: current.token, revision })
+    assert.equal(current.items[0].name, name)
+  }
+  assert.equal(current.canRedo, false)
+  assert.equal(m.pending.size, 1)
 })
 
 test('install suggestions recover late collisions without a refetch and keep a released name', async (t) => {
@@ -2247,7 +2334,7 @@ test('install suggestions recover late collisions without a refetch and keep a r
   )
 })
 
-test('applying one recommendation respects the displayed suffix for that exact path', async (t) => {
+test('applying one recommendation respects the displayed suffix and clears pending redo', async (t) => {
   const f = fixture(t)
   f.write('skills/c/SKILL.md', f.skill('alpha'))
   f.commit()
@@ -2255,15 +2342,26 @@ test('applying one recommendation respects the displayed suffix for that exact p
   const scan = await m.run('scan', { url: f.repo })
   const target = scan.items.find((i) => i.path === 'skills/c')
   assert.equal(target.suggestion, 'alpha-3')
-  const edited = await m.run('applyScanSuggestions', {
-    revision: m.state.revision,
+  const { revision } = m.state
+  const all = await m.run('applyScanSuggestions', {
+    revision,
     token: scan.token,
+    paths: ['skills/a', 'skills/c'],
+    rememberUndo: true,
+  })
+  const undone = await m.run('undoSuggestions', { token: all.token, revision })
+  assert.equal(undone.canRedo, true)
+  const edited = await m.run('applyScanSuggestions', {
+    revision,
+    token: undone.token,
     paths: [target.path],
   })
   assert.equal(edited.items.find((i) => i.path === target.path).name, target.suggestion)
   assert.equal(edited.items.find((i) => i.path === 'skills/a').name, 'alpha')
   assert.equal(edited.canUndo, false)
-  await assert.rejects(m.run('undoSuggestions', { token: edited.token, revision: m.state.revision }))
+  assert.equal(edited.canRedo, false)
+  await assert.rejects(m.run('undoSuggestions', { token: edited.token, revision }))
+  await assert.rejects(m.run('redoSuggestions', { token: edited.token, revision }))
 })
 
 test('late occupation reserves suggestions in scan order even when only the last duplicate was submitted', async (t) => {
