@@ -98,6 +98,10 @@
 .gs-panel .gs-suggestions .gs-fill {
   flex: 1 1 260px;
 }
+.gs-panel .gs-suggestions + .gs-history {
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
 .gs-panel .gs-occupation {
   margin-top: 6px;
   padding: 8px 12px;

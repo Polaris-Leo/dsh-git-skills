@@ -52,7 +52,16 @@ export function updateNames(result) {
   return result.items.filter((i) => i.status === 'update').map((i) => i.name)
 }
 
-// Recheck and undo both return a fresh catalog. Keys refer to the bindings
+// Default to all updates only on the first usable batch. Undo/redo can
+// restore an explicitly empty selection even when every item is blocked.
+export function selectionForRecheck(scan, chosen) {
+  if (scan.retrySelection) return scan.retrySelection
+  if (!scan.batch || scan.canUndo || scan.canRedo || (scan.catalogReady && updateNames(scan).length))
+    return chosen
+  return undefined
+}
+
+// Recheck, undo and redo return a fresh catalog. Keys refer to the bindings
 // in that preview, including manual aliases and paths hidden by a filter.
 export function restoreSelection(result, chosen) {
   const valid = new Set(
@@ -61,6 +70,27 @@ export function restoreSelection(result, chosen) {
       : result.items.filter((i) => i.status === 'new' || i.status === 'update').map((i) => i.path),
   )
   return chosen.filter((key) => valid.has(key))
+}
+
+// The server owns the history cursor and exact bindings. Keep only panel
+// state here, with separate snapshots for edits made between recommendations.
+export function recordSuggestionStep(scan, next, kind, before, selection) {
+  if (!next.canUndo) return next
+  const steps = scan.steps?.slice(0, scan.undoCount) ?? []
+  steps.push({ kind, before, after: { chosen: selection, query: '' } })
+  return { ...next, steps: steps.slice(-next.undoCount) }
+}
+
+export function restoreSuggestionStep(scan, next, redo) {
+  const step = scan.steps[redo ? scan.undoCount : scan.undoCount - 1]
+  const target = redo ? step.after : step.before
+  const chosen = restoreSelection(next, target.chosen)
+  return {
+    scan: { ...next, steps: scan.steps },
+    chosen,
+    query: target.query,
+    skipped: target.chosen.length - chosen.length,
+  }
 }
 
 export function afterSaveConflict(scan, chosen, details, query) {
@@ -92,8 +122,8 @@ export function afterSaveConflict(scan, chosen, details, query) {
   return { scan: { ...scan, items, excluded }, chosen: chosen.filter((key) => !keys.has(key)), query }
 }
 
-// A fresh description allocates suffixes for all siblings. Do not let an
-// edit, recheck or undo turn an unsubmitted duplicate into a retry target.
+// A fresh description allocates suffixes for all siblings. Do not let a
+// preview edit or history navigation turn an unsubmitted duplicate into a retry target.
 export function keepRetryScope(scan, next) {
   if (!scan.excluded?.size) return next
   const items = next.items.map((i) =>

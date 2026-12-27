@@ -13,8 +13,11 @@ import {
   filterSkills,
   installSuggestions,
   keepRetryScope,
+  recordSuggestionStep,
   replacementNotice,
   restoreSelection,
+  restoreSuggestionStep,
+  selectionForRecheck,
   splitSelection,
   updateNames,
   updateSuggestions,
@@ -66,6 +69,12 @@ export function apply(ctx) {
 const empty = { url: '', ref: '', subdir: '' }
 const labels = { new: '可安装', same: '已安装', conflict: '名称冲突', update: '可更新', pending: '待核对' }
 const available = (i) => ['new', 'update'].includes(i.status)
+const suggestionActions = [
+  'applyScanSuggestions',
+  'applyUpdateSuggestions',
+  'undoSuggestions',
+  'redoSuggestions',
+]
 function Panel({ connection }) {
   const [state, setState] = useState()
   const [form, setForm] = useState(null)
@@ -182,15 +191,7 @@ function Panel({ connection }) {
         setScan(result.scan)
         notify(response.error.message)
       } else if (
-        [
-          'update',
-          'install',
-          'setScanAlias',
-          'setUpdateAlias',
-          'applyScanSuggestions',
-          'applyUpdateSuggestions',
-          'undoSuggestions',
-        ].includes(action) &&
+        ['update', 'install', 'setScanAlias', 'setUpdateAlias', ...suggestionActions].includes(action) &&
         Array.isArray(response.error?.details?.issues)
       ) {
         edit(null)
@@ -250,12 +251,10 @@ function Panel({ connection }) {
   const updatePreview = (next) => setScan(keepRetryScope(scan, next))
   const recheck = () =>
     run('recheck', { token: scanToken }, (result) => {
-      const retrySelection =
-        scan.retrySelection ??
-        (!result.batch || (scan.catalogReady && updateNames(scan).length) ? chosen : undefined)
+      const retrySelection = selectionForRecheck(scan, chosen)
       updatePreview({
         ...result,
-        undo: result.canUndo ? scan.undo : undefined,
+        steps: scan.steps,
         retrySelection: result.catalogReady ? undefined : retrySelection,
       })
       choose(retrySelection ? restoreSelection(result, retrySelection) : updateNames(result))
@@ -311,33 +310,43 @@ function Panel({ connection }) {
   const installs = installSuggestions(scan, rows)
   const suggestions = updateSuggestions(scan, rows)
   function showSuggestions(next, selection, kind) {
-    updatePreview(next.canUndo ? { ...next, undo: { chosen, query, kind } } : next)
+    updatePreview(recordSuggestionStep(scan, next, kind, { chosen, query }, selection))
     choose(selection)
     filter('')
     show(null)
   }
-  const undoSuggestions = () =>
-    run('undoSuggestions', { token: scanToken }, (next) => {
-      const restored = restoreSelection(next, scan.undo.chosen)
-      const skipped = scan.undo.chosen.length - restored.length
-      updatePreview(next)
-      choose(restored)
-      filter(scan.undo.query)
+  const undo = scan?.canUndo && scan.steps?.[scan.undoCount - 1]
+  const redo = scan?.canRedo && scan.steps?.[scan.undoCount]
+  const moveSuggestions = (forward) =>
+    run(forward ? 'redoSuggestions' : 'undoSuggestions', { token: scanToken }, (next) => {
+      const restored = restoreSuggestionStep(scan, next, forward)
+      updatePreview(restored.scan)
+      choose(restored.chosen)
+      filter(restored.query)
       show(null)
+      const action = forward ? '重做' + redo.kind : '撤销' + undo.kind
       notify(
-        skipped
-          ? `已撤销批量推荐。${skipped} 项已不可用，未恢复勾选，请核对冲突提示。`
-          : '已撤销批量推荐，恢复了原来的调用标识和勾选状态。',
+        restored.skipped
+          ? `已${action}推荐。${restored.skipped} 项已不可用，未恢复勾选，请核对冲突提示。`
+          : `已${action}推荐，恢复了调用标识和勾选状态。`,
       )
     })
-  const undoBar = scan?.undo && scan.catalogReady && (
-    <div className="gs-line gs-suggestions">
+  const historyBar = (undo || redo) && scan.catalogReady && (
+    <div className="gs-line gs-suggestions gs-history">
       <div className="gs-fill">
         {draft
-          ? '请先取消编辑。应用单项修改后将无法撤销批量推荐。'
-          : `已应用${scan.undo.kind}推荐标识。撤销将恢复之前的标识和勾选${scan.batch ? '。' : '，并还原筛选条件。'}`}
+          ? '请先取消编辑。应用单项修改将清空撤销和重做记录。'
+          : [
+              undo && `可撤销 ${scan.undoCount} 步（上一步为${undo.kind}推荐）`,
+              redo && `可重做 ${scan.redoCount} 步（下一步为${redo.kind}推荐）`,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
       </div>
-      {small('一键撤销', undoSuggestions, !!draft, 'outline')}
+      <div className="gs-line" role="group" aria-label="批量推荐历史">
+        {small('一键撤销', () => moveSuggestions(false), !undo || !!draft, 'outline')}
+        {small('一键重做', () => moveSuggestions(true), !redo || !!draft, 'outline')}
+      </div>
     </div>
   )
   const applyInstallSuggestions = (conflicts, rememberUndo = false) => {
@@ -404,7 +413,7 @@ function Panel({ connection }) {
     <>
       {installBar}
       {updateBar}
-      {undoBar}
+      {historyBar}
     </>
   )
   const submit = () => {
@@ -671,9 +680,7 @@ function Panel({ connection }) {
                   'recheck',
                   'setScanAlias',
                   'setUpdateAlias',
-                  'applyScanSuggestions',
-                  'applyUpdateSuggestions',
-                  'undoSuggestions',
+                  ...suggestionActions,
                 ].includes(failedAction)
               ? small('重新扫描', () =>
                   run('list', {}, (next) => {
@@ -692,9 +699,7 @@ function Panel({ connection }) {
               ? '正在更新 ' + chosen.length + ' 个技能…'
               : busy === 'scan'
                 ? '正在读取 Git 仓库…'
-                : ['recheck', 'applyUpdateSuggestions', 'applyScanSuggestions', 'undoSuggestions'].includes(
-                      busy,
-                    )
+                : busy === 'recheck' || suggestionActions.includes(busy)
                   ? '正在核对技能目录…'
                   : '正在处理…'
           : note}

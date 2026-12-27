@@ -11,9 +11,12 @@ import {
   installSuggestions,
   keepRetryScope,
   noEnabledUpdates,
+  recordSuggestionStep,
   replacementNotice,
   replacementPath,
   restoreSelection,
+  restoreSuggestionStep,
+  selectionForRecheck,
   splitSelection,
   updateNames,
   updateSuggestions,
@@ -35,6 +38,17 @@ const items = [
   item('date-skill'),
 ]
 const paths = (...names) => names.map((name) => 'skills/' + name)
+
+test('recheck preserves an empty history selection when all upgrades were blocked', () => {
+  const scan = { batch: true, catalogReady: true, items: [item('used', { status: 'conflict' })] }
+  assert.equal(selectionForRecheck(scan, []), undefined)
+  assert.deepEqual(selectionForRecheck({ ...scan, canRedo: true }, []), [])
+  assert.deepEqual(selectionForRecheck({ ...scan, canUndo: true }, []), [])
+  assert.deepEqual(selectionForRecheck({ ...scan, retrySelection: [] }, ['used']), [])
+  assert.deepEqual(selectionForRecheck({ ...scan, retrySelection: ['used'] }, []), ['used'])
+  assert.deepEqual(selectionForRecheck({ ...scan, batch: false }, []), [])
+  assert.deepEqual(selectionForRecheck({ ...scan, items: [item('used', { status: 'update' })] }, []), [])
+})
 
 test('filter matches name, description, path and source URL without case or outer whitespace sensitivity', () => {
   const special = [
@@ -332,6 +346,65 @@ test('undo restores the selected duplicate and hidden manual choices, excluding 
   const before = ['second', 'custom', 'upgrade', 'occupied']
   assert.deepEqual(restoreSelection(restored, before), ['second', 'custom', 'upgrade'])
   assert.deepEqual(restoreSelection(restored, []), [])
+})
+
+test('mixed recommendations replay each selection and filter without recording later checkbox edits', () => {
+  const rows = [
+    item('manual', { path: 'a', status: 'new' }),
+    item('tools-2', { path: 'b', status: 'new' }),
+    item('upgrade-2', { path: 'c', status: 'update', updateFrom: 'upgrade' }),
+  ]
+  const initial = { undoCount: 0, items: rows }
+  const install = { undoCount: 1, canUndo: true, items: rows }
+  const upgrade = { undoCount: 2, canUndo: true, items: rows }
+  const one = recordSuggestionStep(initial, install, '安装', { chosen: ['a'], query: '/manual' }, ['a', 'b'])
+  const two = recordSuggestionStep(one, upgrade, '升级', { chosen: ['b'], query: '/tools-2' }, ['b', 'c'])
+  const back = restoreSuggestionStep(two, install, false)
+  assert.deepEqual(back.chosen, ['b'])
+  assert.equal(back.query, '/tools-2')
+  const start = restoreSuggestionStep(back.scan, initial, false)
+  assert.deepEqual(start.chosen, ['a'])
+  assert.equal(start.query, '/manual')
+  const again = restoreSuggestionStep(start.scan, install, true)
+  assert.deepEqual(again.chosen, ['a', 'b'])
+  assert.equal(again.query, '')
+  const conflict = { ...upgrade, items: [rows[0], rows[1], { ...rows[2], status: 'conflict' }] }
+  const blocked = restoreSuggestionStep(again.scan, conflict, true)
+  assert.deepEqual(blocked.chosen, ['b'])
+  assert.equal(blocked.skipped, 1)
+  const retry = restoreSuggestionStep(blocked.scan, install, false)
+  assert.deepEqual(restoreSuggestionStep(retry.scan, upgrade, true).chosen, ['b', 'c'])
+  const branch = recordSuggestionStep(start.scan, install, '升级', { chosen: [], query: '' }, ['c'])
+  assert.deepEqual(
+    branch.steps.map((s) => s.kind),
+    ['升级'],
+  )
+  assert.equal(
+    recordSuggestionStep(branch, initial, '安装', { chosen: [], query: '' }, ['a']).steps,
+    undefined,
+  )
+})
+
+test('the panel trims old selections at the server limit and restores an empty batch by name', () => {
+  const result = {
+    undoCount: 1,
+    canUndo: true,
+    batch: true,
+    items: [item('a', { path: '.', status: 'update' }), item('b', { path: '.', status: 'update' })],
+  }
+  const first = recordSuggestionStep({}, result, '安装', { chosen: ['a'], query: '' }, ['a'])
+  const latest = recordSuggestionStep(first, result, '升级', { chosen: [], query: '' }, ['b'])
+  assert.deepEqual(
+    latest.steps.map((s) => s.kind),
+    ['升级'],
+  )
+  const back = restoreSuggestionStep(
+    latest,
+    { ...result, undoCount: 0, canUndo: false, canRedo: true },
+    false,
+  )
+  assert.deepEqual(back.chosen, [])
+  assert.deepEqual(restoreSuggestionStep(back.scan, result, true).chosen, ['b'])
 })
 
 test('undo distinguishes same-path updates by their command before the bulk edit', () => {
