@@ -672,9 +672,9 @@ test('manifest and lockfile admit supported DSH releases and exclude other prere
   const lock = read('package-lock.json').packages['']
   assert.equal(lock.version, version)
   assert.deepEqual(lock.engines, engines)
-  for (const v of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0', '0.3.1'])
+  for (const v of ['0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3', '0.3.0-rc.4', '0.3.0', '0.3.1', '0.3.0-rc.5', '0.4.0-rc.1', '0.4.0', '0.4.1'])
     assert(satisfies(v, engines.dsh), v)
-  for (const v of ['0.2.2', '0.3.0-alpha.1', '0.3.0-rc.0', '0.3.1-rc.1', '0.4.0-rc.1', '0.4.0'])
+  for (const v of ['0.2.2', '0.3.0-alpha.1', '0.3.0-rc.0', '0.3.1-rc.1', '0.4.0-alpha.3', '0.4.0-rc.0', '0.4.1-rc.1', '0.5.0-rc.1', '0.5.0'])
     assert(!satisfies(v, engines.dsh), v)
 })
 

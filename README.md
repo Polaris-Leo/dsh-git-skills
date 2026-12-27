@@ -4,7 +4,7 @@
 
 ## 安装插件
 
-需要 Git 和 DeepSeek Harness。从 0.1.2 起，宿主范围为 `>=0.3.0-rc.1 <0.4.0-0`。已逐版验证 0.3.0-rc.1 到 rc.5 的 Web 端，并在 macOS 的 rc.4 和 rc.5 Desktop 原生窗口验证。该范围也包含 0.3.x 正式版，后续补丁版的预发布需单独核对。
+需要 Git 和 DeepSeek Harness。当前宿主范围为 `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`。已验证 0.3.0-rc.1 到 rc.5 和 0.4.0-rc.1 的 Web 端，并在 macOS 的 rc.4 和 rc.5 Desktop 原生窗口验证。该范围也包含 0.3.x 和 0.4.x 正式版，后续补丁版的预发布需单独核对。
 
 可在 DSH 的插件安装页填写 [@nakiripolaris/dsh-git-skills](https://www.npmjs.com/package/@nakiripolaris/dsh-git-skills)，也可以按使用的配置选择下面一条命令。
 
