@@ -4,20 +4,20 @@
 
 ## 安装插件
 
-需要 Git 和 DeepSeek Harness。当前宿主范围为 `>=0.3.0-rc.1 <0.4.0-0 || >=0.4.0-rc.1 <0.5.0-0`。已验证 0.3.0-rc.1 到 rc.5 和 0.4.0-rc.1 的 Web 端，并在 macOS 的 rc.4 和 rc.5 Desktop 原生窗口验证。该范围也包含 0.3.x 和 0.4.x 正式版，后续补丁版的预发布需单独核对。
+需要 Git 和 DeepSeek Harness。当前宿主范围为 `>=0.4.0-rc.1 <0.5.0-0`。已验证 0.4.0-rc.1 的 Web 端。
 
 可在 DSH 的插件安装页填写 [@nakiripolaris/dsh-git-skills](https://www.npmjs.com/package/@nakiripolaris/dsh-git-skills)，也可以按使用的配置选择下面一条命令。
 
 **Desktop** 首次使用请先打开一次客户端。完全退出应用后执行命令，再重新打开应用。
 
 ```sh
-dsh plugin --profile desktop add @nakiripolaris/dsh-git-skills --ignore-scripts
+dsh plugin --profile desktop add @nakiripolaris/dsh-git-skills@0.1.26 --ignore-scripts
 ```
 
 **Web** 执行命令后重启 Web 宿主。
 
 ```sh
-dsh plugin --profile web add @nakiripolaris/dsh-git-skills --ignore-scripts
+dsh plugin --profile web add @nakiripolaris/dsh-git-skills@0.1.26 --ignore-scripts
 ```
 
 两个配置各自管理技能。若入口未出现，在「插件」中检查 `@nakiripolaris/dsh-git-skills` 是否已启用，刷新后重试。插件详情页也能管理技能。
