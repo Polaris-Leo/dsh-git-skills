@@ -75,7 +75,7 @@ const suggestionActions = [
   'undoSuggestions',
   'redoSuggestions',
 ]
-function Panel({ connection }) {
+function Panel({ connection, page, openPage, closePage }) {
   const [state, setState] = useState()
   const [form, setForm] = useState(null)
   const [compatibleNames, setCompatibleNames] = useState(true)
@@ -90,6 +90,8 @@ function Panel({ connection }) {
   const [note, notify] = useState('')
   const [query, filter] = useState('')
   const [disabledOnly, setDisabledOnly] = useState(false)
+  const listFilters = React.useRef(null)
+  const reviewing = page === 'repository'
   const [detail, show] = useState()
   const [draft, edit] = useState(null)
   const [removing, confirm] = useState('')
@@ -130,6 +132,22 @@ function Panel({ connection }) {
     }
   }, [scanToken, connection])
 
+  // Route only an explicit operation. The first-run form and package view stay inline.
+  const wasReviewing = React.useRef(false)
+  const mounted = React.useRef(false)
+  React.useLayoutEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  React.useLayoutEffect(() => {
+    if (wasReviewing.current && !reviewing && !locked) reset(state?.items.length ? null : form)
+    wasReviewing.current = reviewing
+  }, [reviewing])
+  function enterReview() {
+    if (mounted.current && !reviewing && openPage && closePage) openPage('repository')
+  }
   function reset(source) {
     // The scan preview reads form.url. Drop it first on unbatched RPC completions.
     setScan(null)
@@ -137,8 +155,10 @@ function Panel({ connection }) {
     edit(null)
     choose([])
     show(null)
-    filter('')
-    setDisabledOnly(false)
+    if (source && !form && !scan) listFilters.current = { query, disabledOnly }
+    filter(source ? '' : (listFilters.current?.query ?? ''))
+    setDisabledOnly(!source && !!listFilters.current?.disabledOnly)
+    if (!source) listFilters.current = null
     confirm('')
     fail('')
     notify('')
@@ -223,6 +243,7 @@ function Panel({ connection }) {
     run('list', {}, (next) => {
       setState(next)
       reset(next.items.length ? null : empty)
+      leaveReview()
     })
   useEffect(() => {
     refresh()
@@ -233,10 +254,13 @@ function Panel({ connection }) {
     return run('scan', { ...source, compatibleNames }, (result) => {
       setScan(result)
       setForm(result.source)
+      enterReview()
     })
   }
   const checkUpdates = (name) => {
     reset(null)
+    filter(query)
+    setDisabledOnly(disabledOnly)
     checkProxy()
     return run('updates', { name }, (result) => {
       if (result.items.every((i) => i.status === 'same')) {
@@ -244,8 +268,12 @@ function Panel({ connection }) {
         notify('已检查 ' + result.total + ' 个来源，' + result.items.length + ' 个技能均已是最新。')
         return
       }
+      listFilters.current = { query, disabledOnly }
+      filter('')
+      setDisabledOnly(false)
       setScan(result)
       choose(updateNames(result))
+      enterReview()
     })
   }
   const updatePreview = (next) => setScan(keepRetryScope(scan, next))
@@ -268,8 +296,17 @@ function Panel({ connection }) {
       show(null)
       if (action === 'install' || action === 'update' || !next.items.length)
         reset(next.items.length ? null : empty)
+      if (action === 'install' || action === 'update') leaveReview()
       notify(message)
     })
+  }
+  function leaveReview() {
+    wasReviewing.current = false
+    if (mounted.current && reviewing) closePage()
+  }
+  function backToList() {
+    reset(null)
+    leaveReview()
   }
   const small = (text, onClick, disabled = false, variant = 'ghost') => (
     <Button size="sm" variant={variant} disabled={locked || disabled} onClick={onClick}>
@@ -300,7 +337,9 @@ function Panel({ connection }) {
       : !form && (items.length > 3 || !!query || (installedView && disabledOnly)))
   const hidden = scan && !scan.batch ? splitSelection(chosen, rows).hidden : []
   const selection = indexSelection(scan?.items ?? [], chosen, hidden)
-  const choices = new Map(scan?.items.filter((i) => selection.checked.has(i.path)).map((i) => [i.name, i.path]))
+  const choices = new Map(
+    scan?.items.filter((i) => selection.checked.has(i.path)).map((i) => [i.name, i.path]),
+  )
   const pickable = []
   for (const item of rows.filter(available)) {
     if (!choices.has(item.name)) choices.set(item.name, item.path)
@@ -630,7 +669,15 @@ function Panel({ connection }) {
     <section className="gs-panel" aria-label="Git 技能管理器">
       <div className="gs-line">
         <div className="gs-fill">
-          <h2>Git 技能管理器</h2>
+          <h2>
+            {reviewing
+              ? scan?.batch
+                ? '核对技能更新'
+                : scan
+                  ? '核对仓库技能'
+                  : '添加仓库'
+              : 'Git 技能管理器'}
+          </h2>
           <div className="gs-meta">
             当前配置已安装 {items.length} 个技能，{items.filter((i) => i.enabled).length} 个已启用，
             {items.filter((i) => !i.enabled).length} 个已停用
@@ -638,37 +685,50 @@ function Panel({ connection }) {
         </div>
         {!form && !scan && small('刷新', refresh)}
         {!form && !scan && !!items.length && small('检查更新', () => checkUpdates(), false, 'outline')}
-        {state && !form && !scan && small('添加仓库', () => reset(empty), false, 'primary')}
+        {state &&
+          !form &&
+          !scan &&
+          small(
+            '添加仓库',
+            () => {
+              reset(empty)
+              enterReview()
+            },
+            false,
+            'primary',
+          )}
       </div>
-      <div className="gs-line gs-card gs-proxy">
-        <div className="gs-fill">
-          <strong>使用系统代理</strong>
-          <div className="gs-meta">
-            {proxyError ||
-              (!proxy
-                ? '正在检测…'
-                : proxy.warning && proxy.enabled
-                  ? proxy.warning
-                  : (proxy.server
-                      ? '已检测到 ' + proxy.server + '（' + proxy.source + '）'
-                      : '未检测到系统代理') + (proxy.enabled ? ' · 仅用于 HTTPS 仓库' : ' · 已关闭'))}
+      {(!reviewing || !scan) && (
+        <div className="gs-line gs-card gs-proxy">
+          <div className="gs-fill">
+            <strong>使用系统代理</strong>
+            <div className="gs-meta">
+              {proxyError ||
+                (!proxy
+                  ? '正在检测…'
+                  : proxy.warning && proxy.enabled
+                    ? proxy.warning
+                    : (proxy.server
+                        ? '已检测到 ' + proxy.server + '（' + proxy.source + '）'
+                        : '未检测到系统代理') + (proxy.enabled ? ' · 仅用于 HTTPS 仓库' : ' · 已关闭'))}
+            </div>
           </div>
+          {small(detecting ? '检测中…' : '重新检测', checkProxy, detecting)}
+          <Switch
+            label="使用系统代理"
+            checked={proxy?.enabled ?? false}
+            disabled={locked || !proxy || detecting}
+            onChange={(enabled) =>
+              run('setProxy', { enabled }, (value) => {
+                ++proxyRequest.current
+                setDetecting(false)
+                setProxyError('')
+                setProxy(value)
+              })
+            }
+          />
         </div>
-        {small(detecting ? '检测中…' : '重新检测', checkProxy, detecting)}
-        <Switch
-          label="使用系统代理"
-          checked={proxy?.enabled ?? false}
-          disabled={locked || !proxy || detecting}
-          onChange={(enabled) =>
-            run('setProxy', { enabled }, (value) => {
-              ++proxyRequest.current
-              setDetecting(false)
-              setProxyError('')
-              setProxy(value)
-            })
-          }
-        />
-      </div>
+      )}
       {error && (
         <div className="gs-alert" role="alert">
           {error}{' '}
@@ -740,7 +800,7 @@ function Panel({ connection }) {
           </div>
           <div className="gs-line">
             <div className="gs-meta gs-fill">支持 HTTPS、SSH 和本机 Git 仓库。请勿在地址中填写令牌。</div>
-            {!!items.length && small('取消', () => reset(null))}
+            {!!items.length && small('取消', backToList)}
             <Button type="submit" variant="primary" size="sm" disabled={locked || !form.url.trim()}>
               扫描仓库
             </Button>
@@ -757,7 +817,7 @@ function Panel({ connection }) {
           editing={!!draft}
           renderNames={renderNames}
           suggestionBar={suggestionBar}
-          back={() => reset(null)}
+          back={backToList}
           recheck={recheck}
           detail={detail}
           preview={(i, open) =>
@@ -785,7 +845,7 @@ function Panel({ connection }) {
               scan.items.some((i) => i.status === 'conflict') &&
               small('重新核对同名项', recheck, !!draft)}
             {small('修改来源', () => reset(form))}
-            {!!items.length && small('返回列表', () => reset(null))}
+            {!!items.length && small('返回列表', backToList)}
           </div>
           <div className="gs-meta">
             {form.url} · {form.ref}

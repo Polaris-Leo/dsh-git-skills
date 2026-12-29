@@ -2,6 +2,8 @@
 
 在 DeepSeek Harness 的「插件 → Git 技能」页，从 Git 仓库发现并安装含 `SKILL.md` 的目录。参考 [hxlog/dsh-skills-tools](https://github.com/hxlog/dsh-skills-tools) 的按仓库管理和选择性导入流程，独立实现。
 
+添加仓库、核对扫描结果和检查到的更新使用独立子页面。点顶部「Git 技能」返回。包配置仍可在原页操作。
+
 ## 安装插件
 
 需要 Git 和 DeepSeek Harness。当前宿主范围为 `>=0.4.0-rc.1 <0.5.0-0`。已验证 0.4.0-rc.1 的 Web 端。
@@ -11,13 +13,13 @@
 **Desktop** 首次使用请先打开一次客户端。完全退出应用后执行命令，再重新打开应用。
 
 ```sh
-dsh plugin --profile desktop add @nakiripolaris/dsh-git-skills@0.1.28 --ignore-scripts
+dsh plugin --profile desktop add @nakiripolaris/dsh-git-skills@0.2.0 --ignore-scripts
 ```
 
 **Web** 执行命令后重启 Web 宿主。
 
 ```sh
-dsh plugin --profile web add @nakiripolaris/dsh-git-skills@0.1.28 --ignore-scripts
+dsh plugin --profile web add @nakiripolaris/dsh-git-skills@0.2.0 --ignore-scripts
 ```
 
 两个配置各自管理技能。若入口未出现，在「插件」中检查 `@nakiripolaris/dsh-git-skills` 是否已启用，刷新后重试。插件详情页也能管理技能。
