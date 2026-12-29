@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 
 const sources = new Map([
   [
@@ -77,8 +78,8 @@ function Issue({ issue }) {
         {title && <strong>{title}</strong>}
         {source && <code>{source}</code>}
         <span>{states[kind]}</span>
-        {code && <code className="gs-badge">{code}</code>}
-        {hint && <span className="gs-badge">近期日志 · {hint}</span>}
+        {code && <Tag tone="neutral">{code}</Tag>}
+        {hint && <Tag className="gs-badge" tone="neutral">近期日志 · {hint}</Tag>}
       </div>
       {fallback ? (
         <div>

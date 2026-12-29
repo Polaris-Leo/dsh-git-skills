@@ -1,4 +1,5 @@
 import * as React from 'react'
+import { Button, IconChevronRightOutlineRegular, IconGitBranchOutlineRegular, IconFolderCloseRegular, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import { installedTree, filterTree, expanded, readLayout, writeLayout } from './installed-tree.js'
 
 export const repoName = (url) =>
@@ -9,42 +10,11 @@ export const repoName = (url) =>
     .replace(/\.git$/, '')
 
 export function Branch() {
-  return (
-    <svg
-      aria-hidden="true"
-      width="18"
-      height="18"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-    >
-      <circle cx="6" cy="5" r="2.5" />
-      <circle cx="18" cy="6" r="2.5" />
-      <circle cx="6" cy="19" r="2.5" />
-      <path d="M6 8v8m12-7.5c0 7-12 2-12 8" />
-    </svg>
-  )
+  return <IconGitBranchOutlineRegular size={16} />
 }
 
 export function Chevron() {
-  return (
-    <svg
-      className="gs-chevron"
-      aria-hidden="true"
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      stroke="currentColor"
-      strokeWidth="1.65"
-      fill="none"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="m6 3.5 4.5 4.5L6 12.5" />
-    </svg>
-  )
+  return <IconChevronRightOutlineRegular className="gs-chevron" size={14} />
 }
 
 function Disclosure({ node, open, locked, toggle, filtering }) {
@@ -54,7 +24,7 @@ function Disclosure({ node, open, locked, toggle, filtering }) {
     ? label + ' · ' + node.source.ref + (node.source.subdir ? ' · ' + node.source.subdir : '')
     : node.path
   return (
-    <button
+    <Button size="sm" variant="ghost"
       type="button"
       className="gs-disclosure"
       aria-expanded={open}
@@ -67,26 +37,15 @@ function Disclosure({ node, open, locked, toggle, filtering }) {
       {repo ? (
         <Branch />
       ) : (
-        <svg
-          aria-hidden="true"
-          width="16"
-          height="16"
-          viewBox="0 0 20 20"
-          stroke="currentColor"
-          strokeWidth="1.45"
-          fill="none"
-          strokeLinejoin="round"
-        >
-          <path d="M2 5a1 1 0 0 1 1-1h5l2 2h7a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1z" />
-        </svg>
+        <IconFolderCloseRegular size={16} />
       )}
       <strong>{label}</strong>
-      {repo && <span className="gs-badge">{node.source.ref}</span>}
+      {repo && <Tag className="gs-badge" tone="neutral">{node.source.ref}</Tag>}
       <span className="gs-count">
         {filtering ? '匹配 ' : ''}
         {node.total} 个 · {node.enabled} 已启用
       </span>
-    </button>
+    </Button>
   )
 }
 

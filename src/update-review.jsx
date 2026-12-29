@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Checkbox, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import { Diagnosis } from './diagnosis.jsx'
 import { updateNames, enabledUpdateChoice } from './selection.js'
 
@@ -109,11 +109,11 @@ export function UpdateReview({
                 ) : (
                   <strong>{i.name}</strong>
                 )}
-                {!i.enabled && <span className="gs-badge">已停用</span>}
+                {!i.enabled && <Tag className="gs-badge" tone="neutral">已停用</Tag>}
                 {!ready && (
-                  <span className="gs-badge gs-conflict">
+                  <Tag className="gs-badge" tone="warning">
                     {{ skipped: '已跳过', conflict: '名称冲突', pending: '待核对' }[i.status]}
-                  </span>
+                  </Tag>
                 )}
                 <span className="gs-fill" />
                 {i.commit && (
