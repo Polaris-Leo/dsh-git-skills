@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Button, Input } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Input, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 import { command, validCommand, commandHint } from './call-name.js'
 import { ConflictInfo } from './conflict-info.jsx'
 
@@ -13,9 +13,9 @@ export function NameMapping({ item }) {
       <span aria-hidden="true">→</span>
       <code>/{item.name}</code>
       {item.defaultName ? (
-        <span className="gs-badge">自定义</span>
+        <Tag className="gs-badge" tone="neutral">自定义</Tag>
       ) : (
-        item.name !== item.aliasBase && <span className="gs-badge">已避开重名</span>
+        item.name !== item.aliasBase && <Tag className="gs-badge" tone="neutral">已避开重名</Tag>
       )}
     </div>
   )

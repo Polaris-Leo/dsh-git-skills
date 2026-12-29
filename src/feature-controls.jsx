@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Switch } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Switch, Button } from '@deepseek-ai/dsh-client-ui-primitives'
 import { Chevron } from './installed-list.jsx'
 import { featureSummary, featuresOpen, rememberFeatures } from './feature-layout.js'
 
@@ -19,7 +19,7 @@ function FeaturePanel({ item, repoId, locked, save }) {
   }
   return (
     <div className="gs-features">
-      <button
+      <Button size="sm" variant="ghost"
         type="button"
         className="gs-disclosure gs-feature-toggle"
         aria-expanded={open}
@@ -31,7 +31,7 @@ function FeaturePanel({ item, repoId, locked, save }) {
         <strong>增强功能</strong>
         <span className="gs-count">{item.features.length} 项</span>
         {!open && <span className="gs-feature-summary">{summary}</span>}
-      </button>
+      </Button>
       {open && (
         <div className="gs-feature-body" role="group" aria-label={title}>
           {item.features.map((control) => {
@@ -59,7 +59,7 @@ function FeaturePanel({ item, repoId, locked, save }) {
                   ) : (
                     <div className="gs-choices" role="group" aria-label={label}>
                       {options.map((o) => (
-                        <button
+                        <Button size="sm" variant={o.value === value ? 'primary' : 'outline'}
                           type="button"
                           key={o.value}
                           aria-pressed={o.value === value}
@@ -67,7 +67,7 @@ function FeaturePanel({ item, repoId, locked, save }) {
                           onClick={() => select(o.value, o.label)}
                         >
                           {o.label}
-                        </button>
+                        </Button>
                       ))}
                     </div>
                   )}

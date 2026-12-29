@@ -24,7 +24,7 @@ import {
   visibleRemoval,
 } from './selection.js'
 import { useState, useEffect } from 'react'
-import { Button, Input, Switch, Checkbox } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, Input, Switch, Checkbox, Tag } from '@deepseek-ai/dsh-client-ui-primitives'
 
 export const inject = ['slots', 'connection']
 export function apply(ctx) {
@@ -554,9 +554,9 @@ function Panel({ connection }) {
             <strong>{i.name}</strong>
           )}
           {scan && (
-            <span className={'gs-badge gs-' + i.status}>
+            <Tag tone={['conflict', 'pending'].includes(i.status) ? 'warning' : 'info'}>
               {i.occupants?.some((source) => source.kind === 'location') ? '位置冲突' : labels[i.status]}
-            </span>
+            </Tag>
           )}
           <span className="gs-fill" />
           {(!scan || (i.canRename && !i.updateFrom)) &&
