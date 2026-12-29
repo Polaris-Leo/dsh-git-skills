@@ -1,5 +1,6 @@
 export function filterSkills(items, query, disabledOnly = false) {
   const q = query.trim().toLowerCase()
+  if (!q) return disabledOnly ? items.filter((item) => !item.enabled) : items.slice()
   return items.filter(
     (i) =>
       (!disabledOnly || !i.enabled) &&
@@ -26,22 +27,31 @@ export function splitSelection(chosen, visible) {
   }
 }
 
-export function replacementPath(item, items, chosen) {
-  if (chosen.includes(item.path)) return ''
-  return (
-    items.find((other) => other.path !== item.path && other.name === item.name && chosen.includes(other.path))
-      ?.path || ''
-  )
-}
-
-export function replacementNotice(item, items, chosen, hiddenPaths = []) {
-  const path = replacementPath(item, items, chosen)
-  if (!path) return ''
-  return (
-    '勾选后将替换已选项（路径：' +
-    (path === '.' ? '仓库根目录' : path) +
-    (hiddenPaths.includes(path) ? '；当前被筛选隐藏）' : '）')
-  )
+// Index the complete scan, including rows hidden by the current filter.
+export function indexSelection(items, chosen, hiddenPaths = []) {
+  const checked = new Set(chosen)
+  const hidden = new Set(hiddenPaths)
+  const first = new Map()
+  const duplicates = new Set()
+  const selected = new Map()
+  for (const { name, path } of items) {
+    if (!first.has(name)) first.set(name, path)
+    else if (first.get(name) !== path) duplicates.add(name)
+    if (checked.has(path) && !selected.has(name)) selected.set(name, path)
+  }
+  function replacementPath(item) {
+    return checked.has(item.path) ? '' : selected.get(item.name) || ''
+  }
+  function replacementNotice(item) {
+    const path = replacementPath(item)
+    if (!path) return ''
+    return (
+      '勾选后将替换已选项（路径：' +
+      (path === '.' ? '仓库根目录' : path) +
+      (hidden.has(path) ? '；当前被筛选隐藏）' : '）')
+    )
+  }
+  return { checked, duplicates, replacementPath, replacementNotice }
 }
 
 export function visibleRemoval(pending, items, query, disabledOnly = false) {

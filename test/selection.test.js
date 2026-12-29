@@ -12,8 +12,7 @@ import {
   keepRetryScope,
   noEnabledUpdates,
   recordSuggestionStep,
-  replacementNotice,
-  replacementPath,
+  indexSelection,
   restoreSelection,
   restoreSuggestionStep,
   selectionForRecheck,
@@ -22,6 +21,19 @@ import {
   updateSuggestions,
   visibleRemoval,
 } from '../src/selection.js'
+
+const replacementPath = (row, items, chosen) => indexSelection(items, chosen).replacementPath(row)
+const replacementNotice = (row, items, chosen, hidden) => indexSelection(items, chosen, hidden).replacementNotice(row)
+
+test('a scan indexes hidden choices once and never treats an unselected default as a replacement', () => {
+  const rows = [{ name: 'a', path: 'one' }, { name: 'a', path: 'two' }, { name: 'b', path: 'three' }]
+  const index = indexSelection(rows, ['one'], ['one'])
+  assert.deepEqual([...index.duplicates], ['a'])
+  assert.deepEqual([...index.checked], ['one'])
+  assert.match(index.replacementNotice(rows[1]), /one.*隐藏/)
+  assert.equal(index.replacementNotice(rows[2]), '')
+  assert.equal(index.replacementNotice(rows[0]), '')
+})
 
 const item = (name, extra = {}) => ({
   name,

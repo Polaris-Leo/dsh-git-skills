@@ -1,6 +1,6 @@
 {
   "name": "@nakiripolaris/dsh-git-skills",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "description": "从 Git 仓库预览、安装和管理 DeepSeek Harness 技能",
   "author": "Polaris-Leo",
   "repository": {
@@ -36,6 +36,9 @@
   },
   "files": [
     "src/*.js",
+    "!src/feature-layout.js",
+    "!src/installed-tree.js",
+    "!src/selection.js",
     "lib/client.js",
     "cordis.patch.yml"
   ],
