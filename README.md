@@ -11,13 +11,13 @@
 **Desktop** 首次使用请先打开一次客户端。完全退出应用后执行命令，再重新打开应用。
 
 ```sh
-dsh plugin --profile desktop add @nakiripolaris/dsh-git-skills@0.1.26 --ignore-scripts
+dsh plugin --profile desktop add @nakiripolaris/dsh-git-skills@0.1.27 --ignore-scripts
 ```
 
 **Web** 执行命令后重启 Web 宿主。
 
 ```sh
-dsh plugin --profile web add @nakiripolaris/dsh-git-skills@0.1.26 --ignore-scripts
+dsh plugin --profile web add @nakiripolaris/dsh-git-skills@0.1.27 --ignore-scripts
 ```
 
 两个配置各自管理技能。若入口未出现，在「插件」中检查 `@nakiripolaris/dsh-git-skills` 是否已启用，刷新后重试。插件详情页也能管理技能。

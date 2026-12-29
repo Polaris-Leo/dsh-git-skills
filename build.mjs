@@ -7,6 +7,7 @@ await build({
   outfile: 'lib/client.js',
   bundle: true,
   format: 'cjs',
+  minify: true,
   target: 'es2022',
   charset: 'utf8',
   external: ['react', '@deepseek-ai/dsh-client-ui-primitives'],

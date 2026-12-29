@@ -14,7 +14,7 @@ import {
   installSuggestions,
   keepRetryScope,
   recordSuggestionStep,
-  replacementNotice,
+  indexSelection,
   restoreSelection,
   restoreSuggestionStep,
   selectionForRecheck,
@@ -298,14 +298,15 @@ function Panel({ connection }) {
     (scan
       ? scan.items.length > 3 || !!query
       : !form && (items.length > 3 || !!query || (installedView && disabledOnly)))
-  const choices = new Map(scan?.items.filter((i) => chosen.includes(i.path)).map((i) => [i.name, i.path]))
+  const hidden = scan && !scan.batch ? splitSelection(chosen, rows).hidden : []
+  const selection = indexSelection(scan?.items ?? [], chosen, hidden)
+  const choices = new Map(scan?.items.filter((i) => selection.checked.has(i.path)).map((i) => [i.name, i.path]))
   const pickable = []
   for (const item of rows.filter(available)) {
     if (!choices.has(item.name)) choices.set(item.name, item.path)
     if (choices.get(item.name) === item.path) pickable.push(item.path)
   }
-  const selected = pickable.filter((p) => chosen.includes(p))
-  const hidden = scan && !scan.batch ? splitSelection(chosen, rows).hidden : []
+  const selected = pickable.filter((p) => selection.checked.has(p))
   const updates = scan?.items.filter((i) => i.status === 'update').length
   const installs = installSuggestions(scan, rows)
   const suggestions = updateSuggestions(scan, rows)
@@ -523,9 +524,9 @@ function Panel({ connection }) {
   function row(i, depth = 0) {
     const key = scan ? i.path : i.name
     const opened = detail?.key === key
-    const replaceNotice = scan && available(i) ? replacementNotice(i, scan.items, chosen, hidden) : ''
+    const replaceNotice = scan && available(i) ? selection.replacementNotice(i) : ''
     const itemPath = i.path === '.' ? '仓库根目录' : i.path
-    const sameName = scan?.items.some((other) => other.path !== i.path && other.name === i.name)
+    const sameName = selection.duplicates.has(i.name)
     const view = () => {
       edit(null)
       confirm('')
@@ -539,7 +540,7 @@ function Panel({ connection }) {
             <Checkbox
               label={scan && sameName ? i.name + ' · ' + itemPath : i.name}
               title={replaceNotice || undefined}
-              checked={chosen.includes(i.path)}
+              checked={selection.checked.has(i.path)}
               disabled={locked || !available(i)}
               onChange={(on) =>
                 choose(
