@@ -1,3 +1,4 @@
+import '../scripts/isolated-env.mjs'
 import { test } from 'node:test'
 import { satisfies } from 'semver'
 import assert from 'node:assert/strict'
